@@ -1,0 +1,15 @@
+# Nasazení na bezplatný tarif Renderu. Postup je v souboru NASAZENI.md.
+services:
+  - type: web
+    name: kompas
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/zdravi
+    envVars:
+      - key: KOMPAS_SERVER
+        value: "1"
+      - key: KOMPAS_KOD # tajný kód správce, Render ho vymyslí sám
+        generateValue: true
+      - key: DATABASE_URL # adresa bezplatné databáze z Neonu
+        sync: false

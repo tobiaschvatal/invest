@@ -212,7 +212,7 @@ def test_accounts_are_separate(monkeypatch):
     b.delete("/api/moje/" + entry)
     assert len(a.get("/api/moje").json()["zaznamy"]) == 1 and b.get("/api/moje").json()["zaznamy"] == []
     a.post("/api/klic", json={"klic": "sk-ant-tajny-klic"})
-    assert a.get("/api/ucet").json() == {"jmeno": "Alena", "claude": True, "trading212": False} and b.get("/api/ucet").json()["claude"] is False
+    assert a.get("/api/ucet").json().items() >= {"jmeno": "Alena", "claude": True, "trading212": False, "server": False}.items() and b.get("/api/ucet").json()["claude"] is False
     saved = "".join(p.read_text("utf-8") for p in Path(os.environ["AKCIE_DATA"]).rglob("*.json"))
     assert "tajny-klic" not in saved and "dlouhe heslo" not in saved
 

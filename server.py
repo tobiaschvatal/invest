@@ -1,6 +1,7 @@
 """Webový server aplikace. Spuštění: python server.py"""
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -16,15 +17,18 @@ from typing import Annotated, Literal
 
 import pandas as pd
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import accounts
 import importy
 import dividendy
 import portfolio
+import provoz
 import quality
 import research
 import scoring as sc
@@ -64,11 +68,19 @@ class Cache:
                 return old
             try:
                 self.data[key] = (fn(), time.time())
+                self.trim()
             except sources.SourceError:
                 if not old:
                     raise
                 log.warning("Zdroj %s neodpovídá, používám starší data.", key)
-            return self.data[key]
+            return self.data.get(key) or old
+
+    def trim(self, most: int = 300):
+        """Paměť malého serveru není nafukovací, nejstarší údaje se zahodí."""
+        if len(self.data) > most:
+            with self.guard:
+                for k, _ in sorted(self.data.items(), key=lambda x: x[1][1])[: len(self.data) - most * 2 // 3]:
+                    self.data.pop(k, None)
 
     def get_full(self, key, ttl, fn, full):
         """Neúplnou odpověď si pamatuje jen chvíli, aby výpadek zdroje neschoval údaje na půl dne."""
@@ -82,12 +94,17 @@ class Cache:
 
 cache = Cache()
 app = FastAPI(title="Kompas", docs_url=None, redoc_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
-COOKIE = "kompas"
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=provoz.hosts())
+COOKIE = "__Host-kompas" if provoz.on() else "kompas"  # předponu prohlížeč přijme jen přes šifrované spojení
+OPEN = {"/api/ucet", "/api/registrace", "/api/prihlaseni", "/api/odhlaseni", "/api/obnova", "/api/zdravi"}  # na serveru jde bez přihlášení jen tohle
+MAX_JSON = 200_000
 
 
 def maybe_user(request: Request) -> dict | None:
-    return accounts.current(request.cookies.get(COOKIE))
+    if not hasattr(request.state, "user"):
+        request.state.user = accounts.current(request.cookies.get(COOKIE))
+    return request.state.user
 
 
 def need_user(request: Request) -> dict:
@@ -110,10 +127,48 @@ async def guard(request: Request, call_next):
     # Vlastní hlavičku cizí web bez povolení nepošle, takže nemůže utrácet AI kredit ani měnit deník.
     if request.method not in ("GET", "HEAD") and request.headers.get("x-kompas") != "1":
         return JSONResponse({"detail": "Neplatný požadavek."}, 403)
-    response = await call_next(request)
-    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
-    response.headers["Cache-Control"] = "no-store"
+    refused = await server_guard(request) if provoz.on() else None
+    response = refused or await call_next(request)
+    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if provoz.on():
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    # Písma a obrázky se nemění, ostatní se pokaždé ověří. Bezplatný server má omezený přenos dat.
+    static = request.url.path.startswith("/fonts/") or request.url.path.endswith(".png")
+    response.headers["Cache-Control"] = "public, max-age=2592000" if static else "no-store" if request.url.path.startswith("/api/") else "no-cache"
     return response
+
+
+def address(request: Request) -> str:
+    """Adresa návštěvníka. Před serverem stojí Render, který ji předává v hlavičce."""
+    if provoz.on() and (forwarded := request.headers.get("x-forwarded-for")):
+        return forwarded.split(",")[0].strip()[:60]
+    return request.client.host if request.client else ""
+
+
+async def server_guard(request: Request) -> JSONResponse | None:
+    """Na internetu: bez přihlášení se nedostaneš k datům, a kdo toho chce moc, chvíli počká."""
+    path = request.url.path
+    if not path.startswith("/api/") or path == "/api/zdravi":
+        return None
+    wait = JSONResponse({"detail": "Moc požadavků najednou. Zkus to za chvíli."}, 429)
+    if not provoz.limiter.ok(("adresa", address(request)), 300, 60):
+        return wait
+    if path in ("/api/registrace", "/api/prihlaseni", "/api/obnova") and not provoz.limiter.ok(("vstup", address(request)), 30, 900):
+        return wait
+    if request.method not in ("GET", "HEAD") and path != "/api/import/soubor":
+        size = request.headers.get("content-length", "")
+        if request.headers.get("transfer-encoding") or size and (not size.isdigit() or int(size) > MAX_JSON):
+            return JSONResponse({"detail": "Požadavek je moc velký."}, 413)
+    user = await run_in_threadpool(maybe_user, request)
+    if path in OPEN:
+        return None
+    if not user:
+        return JSONResponse({"detail": "Nejdřív se přihlas."}, 401)
+    if not provoz.limiter.ok(("ucet", user["id"]), 200, 60) or path.startswith("/api/import/") and not provoz.limiter.ok(("import", user["id"]), 60, 3600):
+        return wait
+    return None
 
 
 @app.exception_handler(sources.SourceError)
@@ -369,6 +424,23 @@ def do_research(body: ResearchIn, user: User):
 class AccountIn(BaseModel):
     jmeno: str = Field(max_length=80)
     heslo: str = Field(max_length=200)
+    pozvanka: str = Field("", max_length=200)
+
+
+class PasswordIn(BaseModel):
+    heslo: str = Field(max_length=200)
+
+
+class NewPasswordIn(PasswordIn):
+    nove: str = Field(max_length=200)
+
+
+class ResetIn(PasswordIn):
+    kod: str = Field(max_length=200)
+
+
+class InviteIn(BaseModel):
+    pro: str = Field("", max_length=60)
 
 
 class KeyIn(BaseModel):
@@ -376,12 +448,13 @@ class KeyIn(BaseModel):
 
 
 def account_view(user: dict | None) -> dict:
-    return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys), "trading212": bool(user and user["id"] in accounts.t212)}
+    return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys), "trading212": bool(user and user["id"] in accounts.t212),
+            "server": provoz.on(), "spravce": bool(user and user.get("spravce")), "kontakt": os.environ.get("KOMPAS_KONTAKT", "") if provoz.on() else ""}
 
 
 def signed(user: dict) -> JSONResponse:
     response = JSONResponse(account_view(user))
-    response.set_cookie(COOKIE, accounts.open_session(user["id"]), max_age=accounts.MONTH, httponly=True, samesite="strict")
+    response.set_cookie(COOKIE, accounts.open_session(user["id"]), max_age=accounts.MONTH, httponly=True, samesite="strict", secure=provoz.on(), path="/")
     return response
 
 
@@ -397,20 +470,113 @@ def get_account(user: Visitor):
 
 @app.post("/api/registrace")
 def register(body: AccountIn):
-    return signed(accounts.register(body.jmeno, body.heslo))
+    return signed(accounts.register(body.jmeno, body.heslo, body.pozvanka))
 
 
 @app.post("/api/prihlaseni")
-def login(body: AccountIn):
-    return signed(accounts.login(body.jmeno, body.heslo))
+def login(body: AccountIn, request: Request):
+    return signed(accounts.login(body.jmeno, body.heslo, address(request)))
+
+
+@app.post("/api/obnova")
+def reset_password(body: ResetIn):
+    return signed(accounts.reset(body.kod, body.heslo))
+
+
+@app.post("/api/ucet/heslo")
+def change_password(body: NewPasswordIn, user: User):
+    accounts.confirm(user, body.heslo)
+    accounts.set_password(user["id"], body.nove)
+    return signed(user)
+
+
+@app.get("/api/ucet/data")
+def my_data(user: User):
+    return download({"jmeno": user["jmeno"], **storage.export(user["id"])}, "kompas-moje-data")
+
+
+@app.post("/api/ucet/smazat")
+def delete_account(body: PasswordIn, user: User):
+    if user.get("spravce"):
+        raise HTTPException(400, "Účet správce smazat nejde, ostatní by zůstali bez správy.")
+    accounts.confirm(user, body.heslo)
+    accounts.remove(user["id"])
+    pending.pop(user["id"], None)
+    return no_cookie()
+
+
+def download(value: dict, name: str) -> Response:
+    return Response(json.dumps(value, ensure_ascii=False, indent=1), media_type="application/json", headers={"Content-Disposition": f'attachment; filename="{name}-{date.today()}.json"'})
+
+
+def no_cookie() -> JSONResponse:
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(COOKIE, path="/", secure=provoz.on(), httponly=True, samesite="strict")
+    return response
+
+
+@app.get("/api/zdravi")
+def health():
+    return {"ok": True}  # databázi záměrně nebudí
+
+
+# --- správa pozvaných ----------------------------------------------------
+
+def need_owner(user: User) -> dict:
+    if not provoz.on() or not user.get("spravce"):
+        raise HTTPException(403, "Tohle může jen správce.")
+    return user
+
+
+Owner = Annotated[dict, Depends(need_owner)]
+
+
+@app.get("/api/sprava")
+def overview(user: Owner):
+    return {"ucty": [{"id": u["id"], "jmeno": u["jmeno"], "spravce": bool(u.get("spravce")), "od": iso(u["od"]) if u.get("od") else None} for u in accounts.everyone()],
+            "pozvanky": [{**i, "do": iso(i["do"])} for i in accounts.invites()]}
+
+
+@app.post("/api/sprava/pozvanka")
+def new_invite(body: InviteIn, user: Owner):
+    return {"kod": accounts.invite(body.pro)}
+
+
+@app.delete("/api/sprava/pozvanka/{invite_id}")
+def cancel_invite(invite_id: str, user: Owner):
+    accounts.cancel_invite(invite_id)
+    return {"ok": True}
+
+
+def someone(user_id: str) -> dict:
+    found = next((u for u in accounts.everyone() if u["id"] == user_id and not u.get("spravce")), None)
+    if not found:
+        raise HTTPException(404, "Takový účet tu není.")
+    return found
+
+
+@app.post("/api/sprava/obnova/{user_id}")
+def new_reset(user_id: str, user: Owner):
+    return {"kod": accounts.reset_link(someone(user_id)["id"])}
+
+
+@app.delete("/api/sprava/ucet/{user_id}")
+def remove_account(user_id: str, user: Owner):
+    accounts.remove(someone(user_id)["id"])
+    pending.pop(user_id, None)
+    return {"ok": True}
+
+
+@app.post("/api/sprava/zaloha")
+def backup(body: PasswordIn, user: Owner):
+    accounts.confirm(user, body.heslo)
+    return download(storage.everything(), "kompas-zaloha")
 
 
 @app.post("/api/odhlaseni")
 def logout(request: Request):
     accounts.close_session(request.cookies.get(COOKIE, ""))
-    response = JSONResponse({"ok": True})
-    response.delete_cookie(COOKIE)
-    return response
+    return no_cookie()
 
 
 @app.post("/api/klic")
@@ -429,7 +595,8 @@ def del_key(user: User):
 
 @app.post("/api/obnovit")
 def refresh():
-    cache.expire()
+    if not provoz.on() or provoz.limiter.ok(("obnovit",), 1, 300):
+        cache.expire()
     return {"ok": True}
 
 
@@ -855,7 +1022,8 @@ app.mount("/", StaticFiles(directory=WEB))
 if __name__ == "__main__":
     import uvicorn
 
+    provoz.check()
     port = int(os.environ.get("PORT", 8000))
-    if os.environ.get("AKCIE_NO_BROWSER") != "1":
+    if not provoz.on() and os.environ.get("AKCIE_NO_BROWSER") != "1":
         threading.Timer(1.5, webbrowser.open, [f"http://localhost:{port}"]).start()
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(app, host="0.0.0.0" if provoz.on() else "127.0.0.1", port=port, log_level="warning", server_header=False)

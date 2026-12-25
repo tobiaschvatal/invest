@@ -166,7 +166,7 @@ Hranice známek a váhy jsou naše volba. Na zdroje odkazuje stránka „Jak to 
 - **Trendy, Moje, Plán, Jak se mi daří, Jak to počítám, Účet.**
 
 ## 9. Technické řešení
-Python (FastAPI) a vlastní web, spuštění na vlastním počítači, otevře se v prohlížeči. Data a deník zůstávají v počítači, dotazy pro AI odcházejí poskytovateli. Oddělené části: sběr dat, hodnocení, AI rešerše, UI, takže zdroj dat jde vyměnit bez zásahu do zbytku.
+Python (FastAPI) a vlastní web, spuštění na vlastním počítači, otevře se v prohlížeči. Od prosince 2026 jde stejná aplikace pustit i na internetu pro pozvané (NASAZENI.md), data jsou pak v databázi Postgres. Data a deník zůstávají v počítači, dotazy pro AI odcházejí poskytovateli. Oddělené části: sběr dat, hodnocení, AI rešerše, UI, takže zdroj dat jde vyměnit bez zásahu do zbytku.
 
 ## 10. Postup
 1. **Základ:** Trendy, Téma, Firma s číselnými fakty a zprávami. Bez placených služeb.

@@ -1,8 +1,10 @@
-"""Deník a uložené rešerše. Každý účet má vlastní složku v data/uzivatele/ v počítači."""
+"""Deník a uložené rešerše. Na vlastním počítači jsou v souborech ve složce data/, na serveru v databázi Postgres (DATABASE_URL)."""
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import threading
 import uuid
 from datetime import date, datetime
@@ -10,6 +12,24 @@ from pathlib import Path
 
 
 lock = threading.RLock()
+_pools: dict = {}
+
+
+def _pool():
+    """Spojení s databází, nebo None, když se ukládá do souborů. Databáze se při nečinnosti uspává, proto se spojení před použitím ověří."""
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        return None
+    with lock:
+        if url not in _pools:
+            from psycopg_pool import ConnectionPool
+
+            pool = ConnectionPool(url, min_size=0, max_size=4, max_idle=120, timeout=30, check=ConnectionPool.check_connection, open=True)
+            with pool.connection() as c:
+                c.execute("CREATE TABLE IF NOT EXISTS ulozeno (nazev text PRIMARY KEY, hodnota text NOT NULL)")
+            atexit.register(pool.close)
+            _pools[url] = pool
+        return _pools[url]
 
 
 def _dir() -> Path:
@@ -19,6 +39,10 @@ def _dir() -> Path:
 
 
 def read(name: str, default):
+    if pool := _pool():
+        with pool.connection() as c:
+            row = c.execute("SELECT hodnota FROM ulozeno WHERE nazev = %s", (name,)).fetchone()
+        return json.loads(row[0]) if row else default
     path = _dir() / name
     if not path.exists():
         return default
@@ -30,7 +54,47 @@ def read(name: str, default):
         return default
 
 
+def write_all(values: dict) -> None:
+    """Uloží víc věcí naráz. V databázi platí buď všechny, nebo žádná."""
+    if pool := _pool():
+        with pool.connection() as c:
+            for name, value in values.items():
+                c.execute("INSERT INTO ulozeno VALUES (%s, %s) ON CONFLICT (nazev) DO UPDATE SET hodnota = excluded.hodnota", (name, json.dumps(value, ensure_ascii=False)))
+        return
+    for name, value in values.items():
+        _write_file(name, value)
+
+
 def write(name: str, value) -> None:
+    write_all({name: value})
+
+
+def remove_user(user: str) -> None:
+    if not user.isalnum():
+        raise ValueError(user)
+    if pool := _pool():
+        with pool.connection() as c:
+            c.execute("DELETE FROM ulozeno WHERE starts_with(nazev, %s)", (_own(user, ""),))
+    else:
+        shutil.rmtree(_dir() / _own(user, ""), ignore_errors=True)
+
+
+def export(user: str) -> dict:
+    """Všechno, co je uložené k jednomu účtu."""
+    names = {"nakupy": "denik.json", "od_brokera": "broker.json", "reserse": "reserse.json", "nastaveni": "nastaveni.json", "videno": "videno.json"}
+    return {k: read(_own(user, n), None) for k, n in names.items()}
+
+
+def everything() -> dict:
+    """Záloha celé databáze kromě přihlášení, pozvánek a údajů, které se stáhnou znovu."""
+    skip = ("prihlaseni.json", "pozvanky.json", "obnovy.json", "firmy.json", "zajem.json")
+    if pool := _pool():
+        with pool.connection() as c:
+            return {n: json.loads(v) for n, v in c.execute("SELECT nazev, hodnota FROM ulozeno ORDER BY nazev") if n not in skip}
+    return {n: read(n, None) for p in sorted(_dir().rglob("*.json")) if (n := p.relative_to(_dir()).as_posix()) not in skip}
+
+
+def _write_file(name: str, value) -> None:
     path = _dir() / name
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -87,8 +151,8 @@ def delete_entry(user: str, entry_id: str) -> None:
         gone = [[e["zdroj"]["nakup"], e["zdroj"]["prodej"]] for e in rows if e["id"] == entry_id and e.get("zdroj")]
         if gone:  # další načtení od brokera smazaný nákup nesmí vrátit
             b = broker(user)
-            write(_own(user, "broker.json"), {**b, "smazane": b["smazane"] + gone})
-        write(_own(user, "denik.json"), [e for e in rows if e["id"] != entry_id])
+            gone = {_own(user, "broker.json"): {**b, "smazane": b["smazane"] + gone}}
+        write_all({**(gone or {}), _own(user, "denik.json"): [e for e in rows if e["id"] != entry_id]})
 
 
 def broker(user: str) -> dict:
@@ -100,8 +164,7 @@ def save_import(user: str, value: dict, new_journal) -> int:
     """Uloží operace i deník naráz. new_journal dostane aktuální deník, aby se nepřepsala změna z jiného okna."""
     with lock:
         rows, added = new_journal(journal(user), broker(user)["smazane"])
-        write(_own(user, "broker.json"), {**value, "smazane": broker(user)["smazane"]})
-        write(_own(user, "denik.json"), rows)
+        write_all({_own(user, "broker.json"): {**value, "smazane": broker(user)["smazane"]}, _own(user, "denik.json"): rows})
     return added
 
 
@@ -147,3 +210,14 @@ def research(user: str | None, key: str) -> dict | None:
 def save_research(user: str, key: str, value: dict) -> None:
     with lock:
         write(_own(user, "reserse.json"), {**read(_own(user, "reserse.json"), {}), key: value})
+
+
+if __name__ == "__main__":
+    # Obnova ze zálohy: DATABASE_URL=... python storage.py zaloha.json
+    import sys
+
+    backup = json.loads(Path(sys.argv[1]).read_text("utf-8"))
+    if everything():
+        raise SystemExit("Tady už nějaká data jsou. Zálohu nahraj do prázdné databáze.")
+    write_all(backup)
+    print(f"Obnoveno, položek: {len(backup)}")

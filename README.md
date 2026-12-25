@@ -1,6 +1,6 @@
 # Kompas
 
-**Než koupíš, zeptej se.** Druhý názor na akcii: řekne i ne, ukáže možnou ztrátu v korunách, hlídá, co už máš, a měří vlastní úspěšnost. Běží na tvém počítači a stahuje aktuální data.
+**Než koupíš, zeptej se.** Druhý názor na akcii: řekne i ne, ukáže možnou ztrátu v korunách, hlídá, co už máš, a měří vlastní úspěšnost. Stahuje aktuální data. Běží na tvém počítači, nebo zdarma na internetu pro lidi, které pozveš.
 
 ![Úvodní stránka](nahled.png)
 
@@ -8,7 +8,7 @@
 |---|---|
 | Firmy | Kdo z 54 sledovaných firem dnes obstál. Hledat jde libovolnou firmu, kterou vede Yahoo Finance, i z pražské burzy |
 | Trendy | Deset témat proti světovému trhu |
-| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem, upozornění, co je u tvých firem nového rozložení peněz podle oborů, zemí a měn a dividendy po zdanění. Nákupy načte z XTB a Trading 212 |
+| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem, upozornění, co je u tvých firem nového, rozložení peněz podle oborů, zemí a měn a dividendy po zdanění. Nákupy načte z XTB a Trading 212 |
 | Plán | Šance dojít k cíli s obyčejným světovým fondem |
 | Jak se mi daří | Všechny uložené závěry a jak dopadly |
 
@@ -20,9 +20,13 @@ Potřebuješ [Python 3.11 nebo novější](https://www.python.org/downloads/).
 
 Aplikace se otevře na http://localhost:8000. Ukončíš ji zavřením okna terminálu.
 
+Na internet ho dostaneš podle návodu [NASAZENI.md](NASAZENI.md).
+
 Bez internetu si ji prohlédneš se simulovanými daty: nastav proměnnou `AKCIE_DEMO=1`.
 
 ## Účty
+Na internetu se dovnitř dostane jen ten, komu správce pošle pozvánku, a zapomenuté heslo vyřeší jednorázový odkaz od správce. Dál platí pro Kompas na vlastním počítači.
+
 Prohlížet jde bez účtu. Tvoje akcie a AI rešerše potřebují účet, který si založíš přímo v aplikaci. Účty zůstávají v tomto počítači a každý má vlastní akcie, rešerše i Clauda. Zapomenuté heslo obnovit nejde. Data ve složce `data/` nejsou šifrovaná, takže kdo má přístup k souborům v počítači, přečte je.
 
 ## Načtení nákupů od brokera
@@ -54,4 +58,4 @@ Témata a firmy upravíš v `themes.py`. Účty, akcie, rešerše a uložené z�
 ## Omezení
 Vzorce jsou ze zveřejněných studií (stránka „Jak to počítám“), hranice a váhy známek jsou ale vlastní a jejich výnos nebyl ověřen. Závěry se ukládají jednou týdně, jen když aplikaci otevřeš. Vzorek pro ocenění obnovíš příkazem `python srovnani.py`. Zařazení firem k tématům je ruční. Úřední oznámení (změna vedení, auditora, opožděná zpráva) vidí jen u firem z americké burzy. Nejde o investiční poradenství.
 
-Testy: `pip install pytest httpx httpx2 && python -m pytest`
+Testy: `pip install pytest httpx httpx2 && python -m pytest`. Proti skutečné databázi: `KOMPAS_TEST_DB=postgresql://…` (testy ji vymažou).

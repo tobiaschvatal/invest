@@ -19,10 +19,10 @@
   <a id="ucet" href="#/ucet">Přihlásit</a>
 </div></header>
 <main id="app"></main>
-<footer><div class="wrap"><div><a href="#/metoda">Jak to počítám</a><a href="#/skore">Jak se mi daří</a><span id="stav"></span></div><p>Kompas pomáhá s rozhodováním. Není to investiční poradenství a zisk nezaručuje.</p></div></footer>
+<footer><div class="wrap"><div><a href="#/metoda">Jak to počítám</a><a href="#/skore">Jak se mi daří</a><a href="#/soukromi" id="soukromi" hidden>Soukromí</a><span id="stav"></span></div><p>Kompas pomáhá s rozhodováním. Není to investiční poradenství a zisk nezaručuje.</p></div></footer>
 <dialog id="prihlaseni" aria-labelledby="prihlas-nadpis"><form>
   <h2 id="prihlas-nadpis"></h2>
-  <p>Účet zůstává v tomto počítači. Drží tvoje akcie, rešerše a připojení ke Claudovi.</p>
+  <p id="ucet-kde">Účet zůstává v tomto počítači. Drží tvoje akcie, rešerše a připojení ke Claudovi.</p>
   <label>Jméno<input id="jmeno" autocomplete="username" maxlength="40" required></label>
   <label>Heslo<input type="password" id="heslo" maxlength="200" required></label>
   <p class="mute small" id="heslo-rada">Aspoň 8 znaků. Zapomenuté heslo obnovit nejde.</p>
@@ -34,7 +34,7 @@
   <h2 id="klic-nadpis">Připojit svého Clauda</h2>
   <ol><li>Otevři <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">platform.claude.com</a> a přihlas se.</li><li>Vytvoř si API klíč.</li><li>Vlož ho sem.</li></ol>
   <input type="password" id="klic-hodnota" aria-label="API klíč" placeholder="sk-ant-…" autocomplete="off" minlength="10" maxlength="300" required>
-  <p class="mute small">Rešerše se platí z tvého účtu u Anthropicu, předplatné Claude se na ni nevztahuje. Klíč se neukládá na disk, po vypnutí aplikace ho vložíš znovu.</p>
+  <p class="mute small" id="klic-kde">Rešerše se platí z tvého účtu u Anthropicu, předplatné Claude se na ni nevztahuje. Klíč se neukládá na disk, po vypnutí aplikace ho vložíš znovu.</p>
   <p class="chyba" role="alert"></p>
   <div class="row"><button class="btn">Připojit</button><button type="button" class="btn line" id="klic-zavrit">Zrušit</button></div>
 </form></dialog>

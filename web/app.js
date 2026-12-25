@@ -27,7 +27,7 @@ const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
 async function api(path, opt = {}) {
   let r;
   try { r = await fetch("/api/" + path, { ...opt, headers: { "Content-Type": opt.body instanceof Blob ? "application/octet-stream" : "application/json", "X-Kompas": "1" } }); }
-  catch { throw new Error("Aplikace neběží. Spusť ji znovu a obnov stránku."); }
+  catch { throw new Error(account.server ? "Kompas teď neodpovídá. Zkontroluj připojení a zkus to za chvíli." : "Aplikace neběží. Spusť ji znovu a obnov stránku."); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : "Něco se nepovedlo. Zkus to znovu."), { status: r.status });
   return data;
@@ -151,10 +151,13 @@ function research(typ, id, tema, saved, title, intro) {
 }
 // Okna vracejí true, když se přihlášení nebo připojení povedlo.
 const byId = id => document.getElementById(id);
-let account = { jmeno: null, claude: false };
+let account = { jmeno: null, claude: false, server: false };
 async function loadAccount() {
   account = await api("ucet").catch(() => account);
   byId("ucet").textContent = account.jmeno || "Přihlásit";
+  document.body.classList.toggle("zavreno", account.server && !account.jmeno);
+  byId("soukromi").hidden = !account.server;
+  if (account.server) { byId("ucet-kde").textContent = "Účet drží tvoje akcie, rešerše a připojení ke Claudovi."; byId("heslo-rada").textContent = "Aspoň 8 znaků. Když ho zapomeneš, nové ti umožní nastavit správce."; byId("klic-kde").textContent = "Rešerše se platí z tvého účtu u Anthropicu, předplatné Claude se na ni nevztahuje. Klíč prochází přes server Kompasu, ale nikam se neukládá. Server se při nečinnosti uspává, pak ho vložíš znovu."; }
 }
 function modal(d, close, submit) {
   return new Promise(done => {
@@ -168,13 +171,50 @@ function modal(d, close, submit) {
     d.showModal();
   });
 }
-function askLogin(fresh = false) {
+function askLogin(fresh = false, invite = "") {
   const d = byId("prihlaseni"), mode = f => { fresh = f; byId("prihlas-nadpis").textContent = f ? "Založit účet" : "Přihlášení"; d.querySelector(".btn").textContent = f ? "Založit účet" : "Přihlásit";
-    byId("prihlas-prepnout").textContent = f ? "Už účet mám" : "Nemám účet, založit"; byId("heslo-rada").hidden = !f; byId("heslo").autocomplete = f ? "new-password" : "current-password"; d.querySelector("[role=alert]").textContent = ""; };
+    byId("prihlas-prepnout").textContent = f ? "Už účet mám" : "Nemám účet, založit"; byId("heslo-rada").hidden = !f; byId("prihlas-prepnout").hidden = account.server && !invite; byId("heslo").autocomplete = f ? "new-password" : "current-password"; d.querySelector("[role=alert]").textContent = ""; };
   mode(fresh); byId("prihlas-prepnout").onclick = () => mode(!fresh);
-  return modal(d, "prihlas-zavrit", () => post(fresh ? "registrace" : "prihlaseni", { jmeno: byId("jmeno").value, heslo: byId("heslo").value }));
+  return modal(d, "prihlas-zavrit", () => post(fresh ? "registrace" : "prihlaseni", { jmeno: byId("jmeno").value, heslo: byId("heslo").value, ...(fresh && invite ? { pozvanka: invite } : {}) }));
 }
 const askKey = () => modal(byId("klic"), "klic-zavrit", () => post("klic", { klic: byId("klic-hodnota").value }));
+const goMine = () => { location.replace("#/moje"); };
+// Kompas na internetu je jen pro pozvané, bez přihlášení se ukáže tohle.
+const closed = () => [hero(h("h1", {}, "Než koupíš, zeptej se."), h("p", { class: "velke mute", style: "margin:20px 0 30px" }, "Kompas ti dá druhý názor na akcii a pohlídá, co už máš. Zatím je jen pro pozvané."),
+  h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { if (await askLogin()) route(); } }, "Přihlásit"), go("#/pozvanka", "Mám pozvánku", true)), h("p", { class: "zkus" }, "Zapomenuté heslo? Napiš tomu, kdo tě pozval, pošle ti odkaz na nové."))];
+// Vstup s kódem z odkazu. Kód se po použití z adresy smaže.
+function codePage(title, text, code, label, button, run) {
+  const input = h("input", { value: code || "", autocomplete: "off", maxlength: 200, required: true }), msg = h("p", { class: "chyba", role: "alert" }), btn = h("button", { class: "btn" }, button);
+  return [hero(h("h1", {}, title), h("p", { class: "velke mute", style: "margin-top:20px" }, text)), sheet(h("form", { class: "uzky", onsubmit: async e => { e.preventDefault(); btn.disabled = true; msg.textContent = ""; try { await run(input.value.trim()); } catch (x) { msg.textContent = x.message; } btn.disabled = false; } }, code ? null : field(label, null, input), ...(run.fields || []), msg, h("div", {}, btn)))];
+}
+const secret = (label, note, auto = "current-password") => { const i = h("input", { type: "password", maxlength: 200, required: true, autocomplete: auto }); return [i, field(label, note, i)]; };
+async function saveFile(path, opt) {
+  const r = await fetch("/api/" + path, { ...opt, headers: { "Content-Type": "application/json", "X-Kompas": "1" } });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Stažení se nepovedlo.");
+  const a = h("a", { href: URL.createObjectURL(await r.blob()), download: /filename="(.+?)"/.exec(r.headers.get("Content-Disposition"))?.[1] || "kompas.json" }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+}
+// Heslo, vlastní data a smazání účtu.
+function accountTools() {
+  const [old, oldF] = secret("Současné heslo"), [fresh, freshF] = secret("Nové heslo", "Aspoň 8 znaků. Odhlásí tě to na ostatních zařízeních.", "new-password"), [sure, sureF] = secret("Heslo pro potvrzení"), msg = h("p", { class: "chyba", role: "alert" }), msg2 = h("p", { class: "chyba", role: "alert" }), msg3 = h("p", { class: "chyba", role: "alert" });
+  const send = (out, run) => async e => { e.preventDefault(); out.textContent = ""; try { await run(); } catch (x) { out.textContent = x.message; } };
+  return h("section", {}, head("Heslo a data"), h("details", { class: "nastaveni" }, h("summary", {}, "Změnit heslo"), h("form", { class: "uzky", onsubmit: send(msg, async () => { await post("ucet/heslo", { heslo: old.value, nove: fresh.value }); old.value = fresh.value = ""; msg.textContent = "Heslo je změněné."; }) }, oldF, freshF, msg, h("div", {}, h("button", { class: "btn" }, "Změnit heslo")))),
+    h("details", { class: "nastaveni" }, h("summary", {}, "Stáhnout moje data"), h("p", {}, "Soubor se vším, co je u tvého účtu uložené: nákupy, důvody, rešerše."), h("button", { class: "btn line", onclick: send(msg3, () => saveFile("ucet/data")) }, "Stáhnout"), msg3),
+    account.spravce ? null : h("details", { class: "nastaveni" }, h("summary", {}, "Smazat účet"), h("form", { class: "uzky", onsubmit: send(msg2, async () => { if (!confirm("Opravdu smazat účet i se všemi akciemi a rešeršemi? Vrátit to nejde.")) return; await post("ucet/smazat", { heslo: sure.value }); await loadAccount(); location.hash = "#/"; route(); }) }, h("p", {}, "Smaže účet i všechno, co k němu patří. Vrátit to nejde."), sureF, msg2, h("div", {}, h("button", { class: "btn" }, "Smazat účet")))));
+}
+// Pozvánky a účty, vidí jen správce.
+async function ownerTools() {
+  const box = h("section", {}), link = h("div", { "aria-live": "polite" }), [pw, pwF] = secret("Tvoje heslo"), backupMsg = h("p", { class: "chyba", role: "alert" });
+  const show = (text, kind, code) => { const url = `${location.origin}/#/${kind}/${code}`, copy = h("button", { class: "btn", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(url); copy.textContent = "Zkopírováno"; } catch { copy.textContent = "Označ a zkopíruj ručně"; } } }, "Zkopírovat odkaz"); put(link, h("div", { class: "odkaz-box" }, h("p", {}, text), h("code", {}, url), h("div", {}, copy))); };
+  const draw = async () => {
+    const d = await api("sprava"), who = h("input", { maxlength: 60, placeholder: "Třeba Petr" });
+    const act = f => async e => { e.preventDefault(); try { await f(); } catch (x) { put(link, h("p", { class: "chyba" }, x.message)); } };
+    put(box, head("Pozvaní lidé", "Každý odkaz platí pro jednoho člověka a 14 dní."), h("form", { class: "uzky", onsubmit: act(async () => { const name = who.value.trim(), r = await post("sprava/pozvanka", { pro: name }); await draw(); show(`Pošli tenhle odkaz${name ? " (pro: " + name + ")" : ""}. Znovu už ho neukážu.`, "pozvanka", r.kod); }) }, field("Pro koho", "Jen pro tvůj přehled.", who), h("div", {}, h("button", { class: "btn" }, "Vytvořit pozvánku"))), link,
+      h("ul", { class: "lide" }, d.ucty.map(u => h("li", {}, h("strong", {}, u.jmeno), h("span", { class: "mute" }, u.spravce ? "správce" : u.od ? "od " + den(u.od.slice(0, 10)) : ""), u.spravce ? null : h("span", {}, h("button", { class: "odkaz", onclick: act(async () => { const r = await post("sprava/obnova/" + u.id); show(`Odkaz na nové heslo pro: ${u.jmeno}. Platí dva dny a jen jednou. Pošli ho jen tomu, komu účet patří.`, "obnova", r.kod); }) }, "Nové heslo"), " ", h("button", { class: "odkaz", onclick: act(async () => { if (confirm(`Smazat účet ${u.jmeno} i se všemi daty?`)) { await api("sprava/ucet/" + u.id, { method: "DELETE" }); await draw(); } }) }, "Smazat")))),
+        d.pozvanky.map(p => h("li", {}, h("span", {}, p.pro || "Pozvánka"), h("span", { class: "mute" }, "čeká, platí do " + den(p.do.slice(0, 10))), h("button", { class: "odkaz", onclick: act(async () => { await api("sprava/pozvanka/" + p.id, { method: "DELETE" }); await draw(); }) }, "Zrušit")))),
+      h("details", { class: "nastaveni" }, h("summary", {}, "Stáhnout zálohu"), h("form", { class: "uzky", onsubmit: act(async () => { backupMsg.textContent = ""; try { await saveFile("sprava/zaloha", { method: "POST", body: JSON.stringify({ heslo: pw.value }) }); } catch (x) { backupMsg.textContent = x.message; } }) }, h("p", {}, "Bezplatná databáze zálohy skoro nedrží, tak si ji jednou za čas stáhni. Obsahuje nákupy všech lidí, proto ji nikomu neposílej."), pwF, backupMsg, h("div", {}, h("button", { class: "btn line" }, "Stáhnout zálohu")))));
+  };
+  await draw(); return box;
+}
 // Provede akci; když chybí přihlášení nebo Claude, zeptá se a zkusí to znovu.
 async function withAccount(run) {
   for (;;) {
@@ -395,7 +435,7 @@ const pages = {
         h("section", { style: "max-width:460px" }, field("Kolik máš v širokých fondech (Kč)", "Podle toho počítám, jak velká sázka je jedna firma.", funds)))];
   },
   async import() {
-    if (!account.jmeno) return [hero(h("h1", {}, "Načti, co už máš"), h("p", { class: "velke mute", style: "margin:20px 0 30px" }, "Nákupy z XTB a Trading 212 si přečtu sám. Zůstanou v tomhle počítači, proto potřebuješ účet."),
+    if (!account.jmeno) return [hero(h("h1", {}, "Načti, co už máš"), h("p", { class: "velke mute", style: "margin:20px 0 30px" }, "Nákupy z XTB a Trading 212 si přečtu sám. Uvidíš je jen ty, proto potřebuješ účet."),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { if (await askLogin(true)) route(); } }, "Založit účet"), h("button", { class: "btn line", onclick: async () => { if (await askLogin()) route(); } }, "Přihlásit")))];
     const box = h("div", { class: "wrap" }), title = h("h1", { tabindex: "-1" }), lead = h("p", { class: "velke mute", style: "margin-top:20px" });
     const intro = () => {
@@ -495,15 +535,33 @@ const pages = {
       part("Co si z toho vzít", [tip("Většina jednotlivých akcií", "Z 64 000 akcií celého světa za roky 1990–2020 víc než polovina nepřekonala ani krátkodobé státní dluhopisy. ", src("Zdroj", "https://econpapers.repec.org/RePEc:taf:ufajxx:v:79:y:2023:i:3:p:33-63")), " dopadla hůř než krátkodobé státní dluhopisy. Rozložit peníze do mnoha firem je proto jistější než vsadit na jednu."],
         ["Vzorce jsou ze studií, ale hranice známek a jejich váhy jsem zvolil já. Hranice 10 % na jednu firmu je jen rozumný zvyk. ", tip("Známé signály slábnou", "Po zveřejnění studie jejich výnos v průměru klesl. ", src("Zdroj", "https://doi.org/10.1111/jofi.12365")), ", proto taky ", h("a", { href: "#/skore" }, "měřím sám sebe"), "."])))];
   },
+  async pozvanka(code) {
+    if (account.jmeno) return [hero(h("h1", {}, "Účet už máš"), h("p", { style: "margin-top:26px" }, go("#/moje", "Na moje akcie")))];
+    return codePage("Vítej v Kompasu", "Založ si účet. Stačí jméno a heslo, e-mail nepotřebuju.", code, "Kód pozvánky", "Založit účet", async c => { if (await askLogin(true, c)) goMine(); });
+  },
+  async obnova(code) {
+    const [pw, f] = secret("Nové heslo", "Aspoň 8 znaků. Na ostatních zařízeních tě to odhlásí.", "new-password"), run = async c => { await post("obnova", { kod: c, heslo: pw.value }); await loadAccount(); goMine(); }; run.fields = [f];
+    return codePage("Nové heslo", "Odkaz funguje jen jednou.", code, "Kód z odkazu", "Uložit nové heslo", run);
+  },
+  async soukromi() {
+    const p = (t, ...x) => h("section", {}, h("h3", {}, t), h("p", { style: "margin-top:10px" }, x));
+    return [hero(h("h1", {}, "Co o tobě vím"), h("p", { class: "velke mute", style: "margin-top:20px" }, "Jen to, co mi sám řekneš. Žádná reklama ani sledování.")), sheet(
+      p("Co ukládám", "Jméno, pod kterým se přihlašuješ, a otisk hesla, ze kterého heslo zpátky zjistit nejde. Dál nákupy, důvody a rešerše, které si uložíš nebo načteš od brokera. E-mail ani telefon nechci."),
+      p("Co neukládám", "Klíče ke Claudovi a Trading 212. Drží se jen v paměti serveru, dokud se neuspí. Nahraný výpis se po načtení zahodí, zůstanou z něj jen nákupy a prodeje."),
+      p("Kde to je", "Aplikace běží u firmy Render a data jsou v databázi u firmy Neon. Kdo Kompas provozuje, má k uložené databázi přístup, tak si zvol heslo, které jinde nepoužíváš."),
+      p("Kam se co posílá", "Pro ceny a zprávy se ptám Yahoo, Googlu, Wikipedie a úřadu SEC. Dozví se, o jaké firmě se zjišťují údaje, ne kdo se ptá. Když spustíš AI rešerši, Anthropic dostane název firmy a její veřejná čísla, ne tvoje akcie."),
+      p("Cookies", "Jedna, která tě drží přihlášeného. Platí 30 dní."),
+      p("Tvoje data máš v ruce", "Na stránce účtu si je stáhneš, změníš heslo nebo účet celý smažeš. V záloze správce může kopie chvíli zůstat.", account.kontakt ? ` S dotazem se ozvi na ${account.kontakt}.` : " S dotazem se ozvi tomu, kdo tě pozval."))];
+  },
   async ucet() {
     await loadAccount();
     if (!account.jmeno) return [hero(h("h1", {}, "Tvůj účet"), h("p", { class: "velke mute", style: "margin:20px 0 30px" }, "Prohlížet můžeš i bez něj. Potřebuješ ho na svoje akcie a AI rešerši."),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { if (await askLogin()) route(); } }, "Přihlásit"), h("button", { class: "btn line", onclick: async () => { if (await askLogin(true)) route(); } }, "Založit účet")))];
     const act = f => async () => { await f(); route(); };
     return [hero(h("h1", {}, account.jmeno), h("p", { class: "velke mute", style: "margin-top:20px" }, "Tvoje akcie a rešerše vidíš jen po přihlášení k tomuhle účtu.")),
-      sheet(h("section", { class: "ai" }, h("h2", {}, account.claude ? "Claude je připojený" : "Připoj si svého Clauda"), h("p", { style: "margin:12px 0 22px" }, account.claude ? "Rešerše běží přes tvůj API klíč a platí se z tvého účtu." : "AI rešerše běží přes tvého vlastního Clauda. Zbytek aplikace funguje i bez něj."),
+      sheet(account.spravce ? await ownerTools() : null, h("section", { class: "ai" }, h("h2", {}, account.claude ? "Claude je připojený" : "Připoj si svého Clauda"), h("p", { style: "margin:12px 0 22px" }, account.claude ? "Rešerše běží přes tvůj API klíč a platí se z tvého účtu." : "AI rešerše běží přes tvého vlastního Clauda. Zbytek aplikace funguje i bez něj."),
         h("div", { class: "row" }, h("button", { class: account.claude ? "btn line" : "btn", onclick: act(askKey) }, account.claude ? "Změnit klíč" : "Připojit Clauda"), account.claude ? h("button", { class: "btn line", onclick: act(() => api("klic", { method: "DELETE" })) }, "Odpojit") : null)),
-        h("p", { style: "margin-top:36px" }, h("button", { class: "btn line", onclick: act(async () => { await post("odhlaseni"); await loadAccount(); }) }, "Odhlásit")))];
+        accountTools(), h("p", { style: "margin-top:36px" }, h("button", { class: "btn line", onclick: act(async () => { await post("odhlaseni"); await loadAccount(); }) }, "Odhlásit")))];
   },
 };
 pages.denik = pages.moje;
@@ -605,8 +663,8 @@ async function route() {
   document.getElementById("hledat").style.visibility = ["", "firmy"].includes(name) ? "hidden" : "";
   const known = Object.hasOwn(pages, name), slow = setTimeout(() => me === turn && root.replaceChildren(hero(h("h1", { class: "nacita" }, "Stahuju data…"), h("p", { class: "velke mute", style: "margin-top:20px" }, "Poprvé to může trvat i půl minuty."))), 150);
   let view;
-  try { view = known ? await pages[name](...args) : [hero(h("h1", {}, "Tahle stránka neexistuje"), h("p", { style: "margin-top:26px" }, go("#/", "Na začátek")))]; }
-  catch (e) { view = [hero(h("h1", {}, "Tohle se nepovedlo"), h("p", { class: "velke mute", style: "margin:20px 0 28px" }, e.message), h("div", { class: "row" }, h("button", { class: "btn", onclick: route }, "Zkusit znovu"), go("#/", "Na začátek", true)))]; }
+  try { view = account.server && !account.jmeno && !["pozvanka", "obnova", "soukromi"].includes(name) ? closed() : known ? await pages[name](...args) : [hero(h("h1", {}, "Tahle stránka neexistuje"), h("p", { style: "margin-top:26px" }, go("#/", "Na začátek")))]; }
+  catch (e) { if (e.status === 401 && account.server) { await loadAccount(); if (!account.jmeno) { clearTimeout(slow); if (me === turn) route(); return; } } view = [hero(h("h1", {}, "Tohle se nepovedlo"), h("p", { class: "velke mute", style: "margin:20px 0 28px" }, e.message), h("div", { class: "row" }, h("button", { class: "btn", onclick: route }, "Zkusit znovu"), go("#/", "Na začátek", true)))]; }
   clearTimeout(slow); if (me !== turn) return;
   root.replaceChildren(...view.flat(3).filter(Boolean)); scrollTo({ top: 0, behavior: "instant" });
   const h1 = root.querySelector("h1"); document.title = name ? h1.textContent + " | Kompas" : "Kompas: druhý názor, než koupíš akcii";

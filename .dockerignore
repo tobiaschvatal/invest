@@ -1,0 +1,6 @@
+*
+!*.py
+!requirements.txt
+!srovnani.json
+!web
+__pycache__
