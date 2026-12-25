@@ -389,6 +389,7 @@ const pages = {
         own.length ? h("section", {}, head("Co máš", null, go("#/import", "Načíst od brokera", true)), byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? "neznámé" : kc(z.hodnota), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "od nákupu"), cell(pct(z.trh), "světový fond"), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
           h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, "Prodáno dnes"), del(z), z.bez_dane_od ? h("span", { class: "mute" }, `Bez daně od ${den(z.bez_dane_od)}`) : null))))) : null,
         own.length ? spreadView() : null,
+        own.length ? dividendView() : null,
         watch.length ? h("section", {}, head("Co sleduješ"), watch.map(z => h("div", { class: "mam" }, name(z), cell(z.zaver_ted || "neznámé", "dnešní závěr"), cell(pct(z.zisk), "od uložení"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, "Než koupíš"), del(z))))) : null,
         sold.length ? h("section", {}, head("Prodané"), byFirm(sold).map(l => many(l, z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, `${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "výsledek"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, del(z)))))) : null,
         h("section", { style: "max-width:460px" }, field("Kolik máš v širokých fondech (Kč)", "Podle toho počítám, jak velká sázka je jedna firma.", funds)))];
@@ -522,6 +523,25 @@ function spreadView() {
         part("Země", "Kde má firma sídlo, ne kde se její akcie prodávají. Spojené státy tvoří i ve světových fondech většinu, takže vysoké číslo samo o sobě není chyba.", d.zeme),
         part("Měny", "Měna, ve které firma vede účty. Na ní záleží víc než na tom, za co akcii koupíš: americká firma koupená za eura se dál hýbe s dolarem. Je to přibližné, velké firmy prodávají po celém světě.", d.meny)),
       h("p", { class: "mute small" }, "Podíly ze všech peněz v akciích" + (d.fondy ? " i širokých fondech." : ".") + (d.obory.some(g => g.svet != null) ? " Čárka u oborů ukazuje světový fond." : "") + (d.chybi.length ? ` Hodnotu teď neznám u: ${d.chybi.join(", ")}.` : "")));
+  })();
+  return box;
+}
+
+// Dividendy na příští rok, po zdanění. Vždy odhad podle posledních dvanácti měsíců.
+function dividendView() {
+  const box = h("section", {}, head("Dividendy", h("span", { class: "nacita" }, "Počítám, kolik ti zbyde…")));
+  const law = (t, p) => src(t, "https://www.zakonyprolidi.cz/cs/1992-586#p" + p);
+  const how = f => f.srazka >= .005 ? `srazí se ${pct(f.srazka, false)}` + (f.doma >= .005 ? `, doma doplatíš ${pct(f.doma, false)}` : "") : `nesrazí se nic, doma doplatíš ${pct(f.doma, false)}`;
+  (async () => {
+    let d; try { d = await api("dividendy"); } catch (e) { return put(box, head("Dividendy"), h("p", { class: "mute" }, e.message)); }
+    const missing = d.bez_dat.length ? h("p", { class: "mute small" }, `Teď nevím, kolik vyplácí: ${d.bez_dat.join(", ")}.`) : null, came = d.prislo >= 1 ? ` Od nákupu ti už přišlo asi ${kc(d.prislo)}, z toho letos ${kc(d.letos)}.` : "";
+    if (!d.firmy.length) return put(box, head("Dividendy", d.nevyplaci.length ? "Firmy, které máš, teď dividendy nevyplácejí. Vydělat můžeš jen na růstu ceny." + came : "Zatím nemám z čeho počítat."), missing);
+    const shown = 8;
+    put(box, head("Dividendy", `Za příštích 12 měsíců čekej zhruba ${kc(d.rok.ciste)} po zdanění.${came}`),
+      h("div", { class: "dividendy" }, h("div", {}, h("h3", {}, tip("Kdy", "Den, před kterým musíš akcii mít, abys dividendu dostal. Peníze chodí většinou až o pár týdnů později. Kde je jen měsíc, je to odhad podle loňska, přesný den firma ještě neoznámila.")), h("ul", {}, d.prijde.slice(0, shown).map(p => h("li", {}, h("span", { class: "mute" }, p.jiste ? den(p.datum) : new Date(p.datum + "T12:00").toLocaleDateString("cs-CZ", { month: "long", year: "numeric" })), h("a", { href: "#/firma/" + p.ticker }, p.nazev), h("strong", {}, kc(p.ciste))))), d.prijde.length > shown ? h("p", { class: "mute small" }, `Další výplaty do roka: ${d.prijde.length - shown}.`) : null),
+        h("div", {}, h("h3", {}, tip("Kolik zbyde", "U českých firem se 15 % strhne samo a tím je hotovo. ", "V cizině srazí daň tamní stát a do 15 % se doplácí v českém přiznání. Některé země, třeba Německo nebo Švýcarsko, srazí víc, a ten rozdíl v Česku zpátky nedostaneš. USA počítám s formulářem W-8BEN, bez něj srazí 30 %. ", src("Sazby podle zemí", "https://taxsummaries.pwc.com/quick-charts/withholding-tax-wht-rates"), " · ", law("Zákon, § 16a", "16a"))), h("ul", {}, d.firmy.map(f => h("li", {}, h("span", {}, h("span", {}, f.nazev), h("span", { class: "cap" }, d.odhad_dane.includes(f.nazev) ? "daň neznám, počítám 15 %" : how(f))), h("strong", {}, kc(f.ciste))))),
+          d.rok.doplatek >= 1 ? h("p", { class: "small" }, tip(`Z cizích dividend doplatíš v přiznání asi ${kc(d.rok.doplatek)}`, "Tuhle částku už mám odečtenou. Zaměstnanec s jedním zaměstnavatelem a podepsaným prohlášením ale přiznání většinou nepodává, když má všechny vedlejší příjmy dohromady do 20 000 Kč za rok 2026, od roku 2027 do 40 000 Kč. ", law("Zákon, § 38g", "38g"))) : null)),
+      h("p", { class: "mute small" }, "Odhad podle posledních 12 měsíců, firma může dividendu kdykoli snížit nebo zrušit. Fondy v tom nejsou. Hodnota tvých akcií nahoře už dividendy obsahuje, tak je k ní nepřičítej." + (d.nevyplaci.length ? ` Nevyplácí: ${d.nevyplaci.join(", ")}.` : "")), missing);
   })();
   return box;
 }

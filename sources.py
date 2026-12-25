@@ -138,6 +138,20 @@ def world_sectors() -> dict[str, float]:
     return {{"realestate": "Real Estate"}.get(k, k.replace("_", " ").title()): float(v) for k, v in raw.items()}
 
 
+def payouts(ticker: str, start: str) -> dict:
+    """Vyplacené dividendy na akcii a ceny bez dividend. Obojí Yahoo přepočítává na dnešní počet akcií."""
+    import yfinance as yf
+
+    try:
+        h = yf.Ticker(ticker).history(start=start, auto_adjust=False, actions=True)
+    except Exception as e:  # yfinance vyhazuje mnoho různých typů
+        raise SourceError("Yahoo Finance neodpovídá.") from e
+    if h is None or h.empty or "Dividends" not in h:
+        raise SourceError("Yahoo Finance nevrátilo dividendy.")
+    h.index = pd.DatetimeIndex(h.index.date)
+    return {"vyplaty": [(f"{d:%Y-%m-%d}", float(v)) for d, v in h["Dividends"].items() if v > 0], "ceny": h["Close"].dropna()}
+
+
 def events(ticker: str) -> dict:
     """Čtvrtletní výsledky, jejich další termín, dividendy a oznámení. Co zdroj neví, zůstane prázdné."""
     import yfinance as yf
@@ -151,6 +165,8 @@ def events(ticker: str) -> dict:
             return empty, False
 
     calendar, ok1 = part(lambda: t.calendar or {}, {})
+    if not calendar:  # při souběhu se Yahoo občas vrátí s prázdnou, aniž by ohlásilo chybu
+        calendar, ok1 = part(lambda: yf.Ticker(ticker).calendar or {}, {})
     quarters, ok2 = part(lambda: t.quarterly_income_stmt, pd.DataFrame())
     paid, ok3 = part(lambda: [(f"{d:%Y-%m-%d}", float(v)) for d, v in t.dividends.tail(30).items()], [])
     filings, ok4 = part(lambda: _filings(t.sec_filings or []), [])
@@ -158,7 +174,8 @@ def events(ticker: str) -> dict:
         raise SourceError("Yahoo Finance neodpovídá.")
     value = lambda labels, c: next((float(quarters.loc[x, c]) for x in labels if x in quarters.index and pd.notna(quarters.loc[x, c])), None)
     when = [d for d in calendar.get("Earnings Date") or [] if d >= date.today()]
-    return {"vysledky_kdy": min(when).isoformat() if when else None, "odhad": len(when) > 1 or bool(calendar.get("Is Earnings Date Estimate")), "dividendy": paid, "oznameni": filings, "uplne": ok1 and ok2 and ok3 and ok4,
+    ex = calendar.get("Ex-Dividend Date")
+    return {"dividenda_kdy": ex.isoformat() if ex and ex >= date.today() else None, "vysledky_kdy": min(when).isoformat() if when else None, "odhad": len(when) > 1 or bool(calendar.get("Is Earnings Date Estimate")), "dividendy": paid, "oznameni": filings, "uplne": bool(calendar) and ok2 and ok3 and ok4,
             "ctvrtleti": [{"do": f"{c:%Y-%m-%d}", "trzby": value(STATEMENTS["income_stmt"]["trzby"], c), "zisk": value(STATEMENTS["income_stmt"]["zisk"], c)} for c in quarters.columns]}
 
 

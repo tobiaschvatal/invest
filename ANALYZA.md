@@ -38,10 +38,10 @@ Hledání je hned nahoře a funguje bez registrace. Účet je potřeba až ve ch
 Sociální síť, kopírování obchodů, denní signály, jediná „férová cena“, daňové přiznání a obrázky závěrů ke sdílení. Veřejná doporučení mají totiž [zákonné náležitosti](https://www.cnb.cz/cs/dohled-financni-trh/ochrana-spotrebitele/upozorneni/Upozorneni-Ceske-narodni-banky-pro-influencery-v-oblasti-financi). Před zveřejněním nebo propagací je potřeba právník.
 
 ### Co dál by dávalo smysl
-Dividendy po zdanění, české fondy a DIP.
+České fondy a DIP.
 
 ### Co ukázal trh s aplikacemi (Acquire.com a TrustMRR, 25. 12. 2026)
-Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Kompas nepřebírá, protože časté obchodování výsledky zhoršuje. Převzatý je přehled změn u vlastněných firem s připomenutím důvodu nákupu, i rozložení peněz podle oborů, zemí a měn.
+Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Kompas nepřebírá, protože časté obchodování výsledky zhoršuje. Převzatý je přehled změn u vlastněných firem s připomenutím důvodu nákupu, i rozložení peněz podle oborů, zemí a měn a dividendy po zdanění. Sazby srážek podle zemí a českých smluv jsou v `dividendy.py` podle [PwC](https://taxsummaries.pwc.com/quick-charts/withholding-tax-wht-rates) (prosinec 2026), česká pravidla podle [zákona o daních z příjmů](https://www.zakonyprolidi.cz/cs/1992-586), § 16a, 38f a 38g. Jednou ročně je potřeba je zkontrolovat.
 
 ## 1. Co má aplikace umět
 

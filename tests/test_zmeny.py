@@ -95,3 +95,18 @@ def test_changes_through_the_web():
     assert b.post("/api/zmeny/videno", json={"ticker": "NVDA", "klice": keys}).status_code == 404
     assert a.post("/api/zmeny/videno", json={"ticker": "NVDA", "klice": keys}).json() == {"ok": True}
     assert a.get("/api/zmeny").json()["firmy"] == []
+
+
+def test_empty_calendar_is_asked_again_and_not_trusted(monkeypatch):
+    import yfinance
+
+    answers = [{}, {"Earnings Date": [date.today() + timedelta(days=9)]}, {}, {}]
+
+    class T:
+        quarterly_income_stmt, dividends, sec_filings = pd.DataFrame(), pd.Series(dtype=float), []
+        calendar = property(lambda self: answers.pop(0))
+
+    monkeypatch.setattr(yfinance, "Ticker", lambda t: T())
+    e = sources.events("X")
+    assert e["vysledky_kdy"] == (date.today() + timedelta(days=9)).isoformat() and e["uplne"]
+    assert not sources.events("X")["uplne"]

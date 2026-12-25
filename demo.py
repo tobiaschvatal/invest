@@ -69,6 +69,12 @@ def by_isin(isin):
     return []
 
 
+def payouts(ticker, start):
+    days = pd.bdate_range(start, date.today())
+    close = pd.Series(100.0, index=days)
+    return {"vyplaty": [((date.today() - pd.Timedelta(days=30 + 91 * i)).isoformat(), 1.0) for i in reversed(range(4))], "ceny": close}
+
+
 def world_sectors():
     return {"Technology": 0.3, "Financial Services": 0.2, "Industrials": 0.5}
 

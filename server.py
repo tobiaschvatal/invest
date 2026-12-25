@@ -23,6 +23,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import accounts
 import importy
+import dividendy
 import portfolio
 import quality
 import research
@@ -478,13 +479,19 @@ def past(d: date | None) -> date:
     return d
 
 
-def czk_series(tickers: list[str], since: str) -> tuple[dict[str, pd.Series], pd.Series]:
-    """Ceny v korunách pro firmy i světový fond. Začíná o dva roky dřív, aby šlo spočítat riziko."""
+def czk_history(tickers: list[str], since: str) -> tuple[pd.DataFrame, dict[str, str | None]]:
+    """Ceny a kurzy v původních měnách. Začíná o dva roky dřív, aby šlo spočítat riziko."""
     start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
     info, _ = load_info(sorted(tickers)) if set(tickers) - set(all_tickers()) else load_info(all_tickers())
     cur = {t: portfolio.currency_of(t, info.get(t)) for t in tickers}
     need = sorted({*tickers, BENCHMARK, "USDCZK=X", *filter(None, map(portfolio.pair, cur.values()))})
     hist, _ = cache.get(("historie", start, *need), 1800, lambda: feed.history(need, start))
+    return hist, cur
+
+
+def czk_series(tickers: list[str], since: str) -> tuple[dict[str, pd.Series], pd.Series]:
+    """Ceny v korunách pro firmy i světový fond."""
+    hist, cur = czk_history(tickers, since)
     return {t: portfolio.in_czk(hist, t, cur[t]) for t in tickers}, portfolio.in_czk(hist, BENCHMARK, "USD")
 
 
@@ -562,6 +569,45 @@ def allocation(user: User):
     return clean(rozlozeni.build(view["zaznamy"], funds / total if total else 0, info, sectors))
 
 
+def load_events(t):
+    return cache.get_full(("udalosti", t), 21600, lambda: feed.events(t), lambda d: d.get("uplne", True))[0]
+
+
+def many(fn, tickers: list[str]) -> dict:
+    """Zeptá se na více firem najednou. Které zdroj nevrátí, ty ve výsledku chybí."""
+    def one(t):
+        try:
+            return fn(t)
+        except sources.SourceError:
+            return None
+
+    with ThreadPoolExecutor(5) as pool:
+        return {t: d for t, d in zip(tickers, pool.map(one, tickers)) if d}
+
+
+@app.get("/api/dividendy")
+def dividends(user: User):
+    entries = [e for e in storage.journal(user["id"]) if e["typ"] != "sleduji"]
+    if not entries:
+        return dividendy.build([], {}, {}, None, {}, {})
+    tickers, since = sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries)
+    held = sorted({e["ticker"] for e in entries if e["typ"] == "mam"})
+    hist, cur = czk_history(tickers, since)
+    # Dva roky zpět, aby byl vidět celý loňský rok, a pár dní před nákupem kvůli ceně v den nákupu.
+    start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
+    paid = many(lambda t: cache.get(("dividendy", t, start), 21600, lambda: feed.payouts(t, start))[0], tickers)
+    known = {t: d.get("dividenda_kdy") for t, d in many(load_events, [t for t in held if paid.get(t, {}).get("vyplaty")]).items()}
+    in_czk = lambda t, s: portfolio.in_czk(hist.drop(columns=t, errors="ignore").join(s.rename(t), how="outer").ffill(), t, cur[t])
+    units = {t: in_czk(t, pd.Series(1.0, index=hist.index)) for t in paid}
+
+    def rate(t, d):
+        s = units[t].loc[: pd.Timestamp(d)]
+        return float(s.iloc[-1]) if len(s) else None
+
+    info, _ = load_info(held)
+    return clean(dividendy.build(entries, {t: p["vyplaty"] for t, p in paid.items()}, {t: in_czk(t, p["ceny"]) for t, p in paid.items()}, rate, info, known))
+
+
 class SeenIn(BaseModel):
     ticker: str = Field(max_length=15)
     klice: list[Annotated[str, Field(max_length=80)]] = Field(max_length=50)
@@ -575,14 +621,7 @@ def changes(user: User):
         return {"firmy": [], "prijde": [], "bez_dat": [], "celkem": 0}
     series, _ = czk_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
 
-    def one(t):
-        try:
-            return cache.get_full(("udalosti", t), 21600, lambda: feed.events(t), lambda d: d.get("uplne", True))[0]
-        except sources.SourceError:
-            return None
-
-    with ThreadPoolExecutor(5) as pool:
-        found = {t: d for t, d in zip(active, pool.map(one, active)) if d}
+    found = many(load_events, active)
     return clean(zmeny.build(entries, found, series, storage.seen(user["id"])))
 
 
