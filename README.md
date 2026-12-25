@@ -1,0 +1,46 @@
+# Kompas
+
+**Než koupíš, zeptej se.** Druhý názor na akcii: řekne i ne, ukáže možnou ztrátu v korunách, hlídá, co už máš, a měří vlastní úspěšnost. Běží na tvém počítači a stahuje aktuální data.
+
+![Úvodní stránka](nahled.png)
+
+| Stránka | K čemu je |
+|---|---|
+| Firmy | Kdo z 54 sledovaných firem dnes obstál. Hledat jde libovolnou firmu, kterou vede Yahoo Finance, i z pražské burzy |
+| Trendy | Deset témat proti světovému trhu |
+| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem a upozornění |
+| Plán | Šance dojít k cíli s obyčejným světovým fondem |
+| Jak se mi daří | Všechny uložené závěry a jak dopadly |
+
+## Spuštění
+Potřebuješ [Python 3.11 nebo novější](https://www.python.org/downloads/).
+
+- **Windows:** dvakrát klikni na `spustit.bat`
+- **macOS a Linux:** v terminálu spusť `./spustit.sh`
+
+Aplikace se otevře na http://localhost:8000. Ukončíš ji zavřením okna terminálu.
+
+Bez internetu si ji prohlédneš se simulovanými daty: nastav proměnnou `AKCIE_DEMO=1`.
+
+## Účty
+Prohlížet jde bez účtu. Tvoje akcie a AI rešerše potřebují účet, který si založíš přímo v aplikaci. Účty zůstávají v tomto počítači a každý má vlastní akcie, rešerše i Clauda. Zapomenuté heslo obnovit nejde. Data ve složce `data/` nejsou šifrovaná, takže kdo má přístup k souborům v počítači, přečte je.
+
+## AI rešerše
+Každý účet si připojí vlastního Clauda API klíčem z [platform.claude.com](https://platform.claude.com). Předplatné Claude použít nejde, Anthropic to cizím aplikacím nedovoluje. Klíč se drží jen v paměti, po vypnutí aplikace ho vložíš znovu. Klíče nastavené v počítači aplikace nepoužívá.
+Každá rešerše je placená, orientační cena se ukáže pod výsledkem. AI dostane název tématu nebo firmy a její veřejná čísla, tvoje akcie se neposílají. Použitý model vyžaduje uchování dat u poskytovatele po dobu 30 dní. Pokud dotaz odmítne, zkusí se automaticky náhradní model.
+
+## Odkud jsou data
+| Údaj | Zdroj | Obnova |
+|---|---|---|
+| Ceny a objemy | Yahoo Finance (mohou být zpožděné) | 30 minut |
+| Čísla firem | Yahoo Finance | denně |
+| Zájem lidí | Wikipedie; když neodpovídá, objem obchodů | denně |
+| Kurzy ke koruně | Yahoo Finance | 6 hodin |
+| Zprávy | Google News, posledních 30 dní | 30 minut |
+
+Témata a firmy upravíš v `themes.py`. Účty, akcie, rešerše a uložené závěry jsou ve složce `data/`.
+
+## Omezení
+Vzorce jsou ze zveřejněných studií (stránka „Jak to počítám“), hranice a váhy známek jsou ale vlastní a jejich výnos nebyl ověřen. Závěry se ukládají jednou týdně, jen když aplikaci otevřeš. Vzorek pro ocenění obnovíš příkazem `python srovnani.py`. Zařazení firem k tématům je ruční. Nejde o investiční poradenství.
+
+Testy: `pip install pytest httpx httpx2 && python -m pytest`

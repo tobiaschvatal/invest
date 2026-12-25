@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kompas</title>
+<meta name="description" content="Druhý názor, než koupíš akcii. Řekne i ne.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='16' fill='%2300583f'/%3E%3Cpath d='M24 7l-5 12-6-6z' fill='%23ff6a4d'/%3E%3Cpath d='M8 25l5-12 6 6z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="ikona-192.png">
+<meta name="theme-color" content="#00583f">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap bar">
+  <a class="logo" href="#/"><svg viewBox="0 0 32 32" width="29" height="29" aria-hidden="true"><circle cx="16" cy="16" r="14"/><path d="M23.500 8.500l-5 10-5-5z"/></svg>Kompas</a>
+  <div id="hledat"></div>
+  <nav aria-label="Hlavní"><a href="#/firmy">Firmy</a><a href="#/trendy">Trendy</a><a href="#/moje">Moje</a><a href="#/plan">Plán</a></nav>
+  <a id="ucet" href="#/ucet">Přihlásit</a>
+</div></header>
+<main id="app"></main>
+<footer><div class="wrap"><div><a href="#/metoda">Jak to počítám</a><a href="#/skore">Jak se mi daří</a><span id="stav"></span></div><p>Kompas pomáhá s rozhodováním. Není to investiční poradenství a zisk nezaručuje.</p></div></footer>
+<dialog id="prihlaseni" aria-labelledby="prihlas-nadpis"><form>
+  <h2 id="prihlas-nadpis"></h2>
+  <p>Účet zůstává v tomto počítači. Drží tvoje akcie, rešerše a připojení ke Claudovi.</p>
+  <label>Jméno<input id="jmeno" autocomplete="username" maxlength="40" required></label>
+  <label>Heslo<input type="password" id="heslo" maxlength="200" required></label>
+  <p class="mute small" id="heslo-rada">Aspoň 8 znaků. Zapomenuté heslo obnovit nejde.</p>
+  <p class="chyba" role="alert"></p>
+  <div class="row"><button class="btn"></button><button type="button" class="btn line" id="prihlas-zavrit">Zrušit</button></div>
+  <p><button type="button" class="odkaz" id="prihlas-prepnout"></button></p>
+</form></dialog>
+<dialog id="klic" aria-labelledby="klic-nadpis"><form>
+  <h2 id="klic-nadpis">Připojit svého Clauda</h2>
+  <ol><li>Otevři <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">platform.claude.com</a> a přihlas se.</li><li>Vytvoř si API klíč.</li><li>Vlož ho sem.</li></ol>
+  <input type="password" id="klic-hodnota" aria-label="API klíč" placeholder="sk-ant-…" autocomplete="off" minlength="10" maxlength="300" required>
+  <p class="mute small">Rešerše se platí z tvého účtu u Anthropicu, předplatné Claude se na ni nevztahuje. Klíč se neukládá na disk, po vypnutí aplikace ho vložíš znovu.</p>
+  <p class="chyba" role="alert"></p>
+  <div class="row"><button class="btn">Připojit</button><button type="button" class="btn line" id="klic-zavrit">Zrušit</button></div>
+</form></dialog>
+<script src="app.js"></script>
+</body>
+</html>

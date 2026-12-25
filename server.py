@@ -1,0 +1,613 @@
+"""Webový server aplikace. Spuštění: python server.py"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import re
+import threading
+import time
+import webbrowser
+from datetime import date, datetime
+from pathlib import Path
+from typing import Annotated, Literal
+
+import pandas as pd
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import accounts
+import portfolio
+import quality
+import research
+import scoring as sc
+import sources
+import srovnani
+import storage
+from themes import BENCHMARK, THEMES, all_tickers, firm_name, link_of, themes_of
+
+DEMO = os.environ.get("AKCIE_DEMO") == "1"
+if DEMO:
+    import demo as feed
+else:
+    feed = sources
+
+WEB = Path(__file__).parent / "web"
+SAMPLE = srovnani.load()
+TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,14}$")
+log = logging.getLogger("akcie")
+
+
+class Cache:
+    """Čerstvá data; když zdroj vypadne, vrátí poslední známá i s časem stažení."""
+
+    def __init__(self):
+        self.data: dict = {}
+        self.locks: dict = {}
+        self.guard = threading.Lock()
+
+    def get(self, key, ttl, fn):
+        with self.guard:
+            lock = self.locks.setdefault(key, threading.Lock())
+        with lock:
+            old = self.data.get(key)
+            if old and time.time() - old[1] < ttl:
+                return old
+            try:
+                self.data[key] = (fn(), time.time())
+            except sources.SourceError:
+                if not old:
+                    raise
+                log.warning("Zdroj %s neodpovídá, používám starší data.", key)
+            return self.data[key]
+
+    def expire(self):
+        with self.guard:
+            self.data = {k: (v, 0) for k, (v, _) in self.data.items()}
+
+
+cache = Cache()
+app = FastAPI(title="Kompas", docs_url=None, redoc_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+COOKIE = "kompas"
+
+
+def maybe_user(request: Request) -> dict | None:
+    return accounts.current(request.cookies.get(COOKIE))
+
+
+def need_user(request: Request) -> dict:
+    user = maybe_user(request)
+    if not user:
+        raise HTTPException(401, "Nejdřív se přihlas.")
+    return user
+
+
+Visitor = Annotated[dict | None, Depends(maybe_user)]
+User = Annotated[dict, Depends(need_user)]
+
+
+def uid(user: dict | None) -> str | None:
+    return user["id"] if user else None
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    # Vlastní hlavičku cizí web bez povolení nepošle, takže nemůže utrácet AI kredit ani měnit deník.
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-kompas") != "1":
+        return JSONResponse({"detail": "Neplatný požadavek."}, 403)
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(sources.SourceError)
+def source_failed(_, e):
+    return JSONResponse({"detail": f"{e} Zkontroluj připojení a zkus to znovu."}, 503)
+
+
+@app.exception_handler(research.ResearchError)
+def research_failed(_, e):
+    return JSONResponse({"detail": str(e)}, 502)
+
+
+# --- data ---------------------------------------------------------------
+
+def load_prices(extra: str | None = None):
+    (px, _), at = cache.get("ceny", 1800, lambda: feed.prices([*all_tickers(), BENCHMARK]))
+    if extra and extra not in px:
+        (px, _), at = cache.get(("cena", extra), 1800, lambda: feed.prices([extra, BENCHMARK]))
+        if extra not in px:
+            raise HTTPException(404, f"Ticker {extra} jsem na Yahoo Finance nenašel.")
+    return px, at
+
+
+def crowns(px, info=None):
+    """Všechny ceny v korunách, aby se daly porovnat mezi sebou i se světovým trhem."""
+    start = (px.index[0] - pd.Timedelta(days=10)).date().isoformat()
+    fx, _ = cache.get("kurzy", 21600, lambda: feed.history(portfolio.FX, start))
+    both = px.join(fx[[x for x in fx if x not in px]], how="left")
+    both[list(fx)] = both[list(fx)].ffill()
+    return pd.DataFrame({t: portfolio.in_czk(both, t, portfolio.currency_of(t, (info or {}).get(t))) for t in px}).reindex(px.index)
+
+
+def load_info(tickers):
+    try:
+        return cache.get(("info", *sorted(tickers)), 43200, lambda: feed.fundamentals(sorted(tickers)))
+    except sources.SourceError:
+        return {}, None
+
+
+def load_attention():
+    articles = sorted({a for t in THEMES.values() for a in t["wiki"]})
+    try:
+        return cache.get("zajem", 900, lambda: feed.pageviews(articles))
+    except sources.SourceError:
+        return pd.DataFrame(), None
+
+
+def load_news(query):
+    try:
+        items, at = cache.get(("zpravy", query), 1800, lambda: feed.news(query))
+        return {"zpravy": items, "stazeno": iso(at)}
+    except sources.SourceError as e:
+        return {"zpravy": [], "stazeno": None, "chyba": str(e)}
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts).isoformat(timespec="minutes") if ts else None
+
+
+def series(s: pd.Series, digits=2):
+    return [[d.strftime("%Y-%m-%d"), round(float(v), digits)] for d, v in s.dropna().items()]
+
+
+def clean(x):
+    if isinstance(x, dict):
+        return {k: clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [clean(v) for v in x]
+    return None if isinstance(x, float) and not math.isfinite(x) else x
+
+
+def theme_states() -> tuple[dict[str, dict], dict]:
+    """Stav všech témat. Zájem se u všech měří stejně, aby se dala na mapě srovnat."""
+    (px, volume), _ = cache.get("ceny", 1800, lambda: feed.prices([*all_tickers(), BENCHMARK]))
+    kc = crowns(px)
+    views, _ = load_attention()
+    measured = {k: sc.attention(views[cols]) if (cols := [a for a in th["wiki"] if a in views]) else (None, None) for k, th in THEMES.items()}
+    source = {"zdroj": "wikipedie", "k": views.index[-1].date().isoformat() if len(views) else None}
+    if any(a is None for a, _ in measured.values()):
+        index = sc.volume_index(volume.drop(columns=BENCHMARK, errors="ignore"))
+        measured = {k: sc.attention_volume(index, [t for t, _, _ in th["firmy"]]) for k, th in THEMES.items()}
+        source = {"zdroj": "objem", "k": index.index[-1].date().isoformat() if len(index) else None}
+    out = {}
+    for key, th in THEMES.items():
+        att, weekly = measured[key]
+        price = sc.basket_relative(kc, [t for t, _, _ in th["firmy"]], BENCHMARK)
+        ph = sc.phase(att, price)
+        out[key] = {"id": key, "nazev": th["nazev"], "zkratka": th["zkratka"], "popis": th["popis"], "zajem": att, "cena": price, "faze": ph,
+                    "faze_nazev": sc.PHASES[ph][0] if ph else "Málo údajů",
+                    "faze_popis": sc.PHASES[ph][1] if ph else "Chybí data o zájmu nebo cenách.", "rada": series(weekly, 0)}
+    return out, source
+
+
+def main_theme(ticker):
+    ts = themes_of(ticker)
+    return max(ts, key=lambda t: sc.LINK_SCORE[link_of(ticker, t)]) if ts else None
+
+
+def firm_row(ticker, theme, px, info, ph):
+    link = link_of(ticker, theme)
+    m = quality.metrics(info.get(ticker, {}))
+    g = sc.grades(ticker, px, BENCHMARK, m, SAMPLE)
+    i = info.get(ticker, {})
+    return {
+        "ticker": ticker, "nazev": firm_name(ticker) if theme else sources.CZECH.get(ticker) or " ".join(i.get("longName", i.get("shortName", ticker)).split()),
+        "tema": theme, "tema_nazev": THEMES[theme]["nazev"] if theme else None, "vazba": sc.LINK_TEXT.get(link),
+        "znamky": [{"id": k, "nazev": n, "body": g[k], "slovo": sc.word(g[k], k)} for k, n in sc.GRADES.items()],
+        "zavery": {h: dict(zip(("zaver", "body"), sc.verdict(g, ph, h, bool(theme)))) | {"proc": sc.explain(g, ph, h, bool(theme))} for h in sc.HORIZONS},
+        "zmena_3m": sc.change(px[ticker], 63) if ticker in px else None,
+    }, g, m
+
+
+def price_meta(px, at):
+    last = px.index[-1].date()
+    return {"ceny_k": last.isoformat(), "stazeno": iso(at), "zastarale": (date.today() - last).days > 5, "demo": DEMO}
+
+
+# --- API ----------------------------------------------------------------
+
+@app.get("/api/prehled")
+def overview(user: Visitor):
+    px, at = load_prices()
+    states, source = theme_states()
+    order = {"rozjizdi": 0, "horke": 1, "pada": 4, "napred": 2, "klid": 3, None: 5}
+    rows = sorted(states.values(), key=lambda r: (order[r["faze"]], -(r["zajem"] or 0)))
+    return clean({"temata": rows, "meta": {**price_meta(px, at), "zajem": source},
+                  "objevy": storage.research(uid(user), "objevy"), "hranice": {"zajem": sc.ATT_LIMIT, "cena": sc.PRICE_LIMIT, "pad": sc.FALL_LIMIT}})
+
+
+@app.get("/api/firmy")
+def firms():
+    px, at = load_prices()
+    states, _ = theme_states()
+    info, iat = load_info(all_tickers())
+    phases = {k: v["faze"] for k, v in states.items()}
+    kc = crowns(px, info)
+    rows = [firm_row(t, th := main_theme(t), kc, info, phases[th])[0] for t in all_tickers() if t in px]
+    if not DEMO:
+        storage.save_snapshot(sc.VERSION, {r["ticker"]: {h: z["zaver"] for h, z in r["zavery"].items()} for r in rows})
+    return clean({"firmy": rows, "horizonty": list(sc.HORIZONS), "chybi": [t for t in all_tickers() if t not in px],
+                  "meta": {**price_meta(px, at), "firmy_stazeno": iso(iat)}})
+
+
+@app.get("/api/tema/{key}")
+def theme(key: str, user: Visitor):
+    if key not in THEMES:
+        raise HTTPException(404, "Takové téma neznám.")
+    px, at = load_prices()
+    states, source = theme_states()
+    info, _ = load_info(all_tickers())
+    st = states[key]
+    tickers = [t for t, _, _ in THEMES[key]["firmy"] if t in px]
+    basket = pd.Series(dtype=float)
+    if tickers and st["rada"]:
+        p = px[tickers].loc[st["rada"][0][0]:].dropna(axis=1, how="any")
+        if len(p) and p.shape[1]:
+            basket = (p / p.iloc[0]).mean(axis=1).iloc[::5] * 100
+    return clean({**st, "rada_cena": series(basket, 0), "firmy": [firm_row(t, key, crowns(px, info), info, st["faze"])[0] for t in tickers],
+                  "horizonty": list(sc.HORIZONS), **load_news(THEMES[key]["dotaz"]), "meta": {**price_meta(px, at), "zajem": source},
+                  "reserse": storage.research(uid(user), f"tema:{key}")})
+
+
+@app.get("/api/hledat")
+def search(q: str):
+    q = q.strip()[:60]
+    if len(q) < 2:
+        return {"firmy": []}
+    local = [{"ticker": t, "nazev": firm_name(t), "burza": THEMES[main_theme(t)]["nazev"]} for t in all_tickers()
+             if sources.plain(q) in sources.plain(firm_name(t)) or t.lower().startswith(q.lower())]
+    try:
+        found, _ = cache.get(("hledat", q.lower()), 86400, lambda: feed.search(q))
+    except sources.SourceError:
+        if not local:
+            raise
+        found = {"firmy": [], "fond": False}
+    have = {x["ticker"] for x in local}
+    return {"firmy": (local + [x for x in found["firmy"] if x["ticker"] not in have and TICKER.match(x["ticker"])])[:7], "fond": found["fond"] and not local}
+
+
+def firm_data(ticker, theme_key):
+    ticker = ticker.upper()
+    if not TICKER.match(ticker):
+        raise HTTPException(400, "Ticker obsahuje nepovolené znaky.")
+    px, at = load_prices(ticker)
+    theme_key = theme_key if link_of(ticker, theme_key) else main_theme(ticker)
+    ph = None
+    if theme_key:
+        ph = theme_states()[0][theme_key]["faze"]
+    info, iat = load_info(all_tickers())
+    if ticker not in all_tickers():
+        own, iat = load_info([ticker])
+        info = {**info, **own}
+    kc = crowns(px, info)
+    row, g, m = firm_row(ticker, theme_key, kc, info, ph)
+    return ticker, px, at, info.get(ticker, {}), iat, row, g, ph, m, kc
+
+
+@app.get("/api/firma/{ticker}")
+def firm(ticker: str, user: Visitor, tema: str | None = None):
+    ticker, px, at, info, iat, row, g, ph, m, kc = firm_data(ticker, tema)
+    s = px[ticker].dropna()
+    pro, con = sc.reasons(ticker, kc, BENCHMARK, m, g, ph)
+    return clean({
+        **row, "pro": pro, "proti": con, "cena": float(s.iloc[-1]), "mena": info.get("currency"),
+        "faze_nazev": sc.PHASES[ph][0] if ph else None,
+        "rada": series(s.iloc[-252:]),
+        "rozpeti": {h: sc.price_range(s, d) for h, d in sc.HORIZONS.items()},
+        "rozpeti_kc": {h: sc.price_range(kc[ticker], d) if sc.traded(s) else None for h, d in sc.HORIZONS.items()},
+        "vzorek": {"firem": SAMPLE["firem"], "den": SAMPLE["den"]},
+        "horizonty": list(sc.HORIZONS), "vahy": sc.WEIGHTS, "kolisavost": sc.volatility(kc[ticker]) if sc.traded(s) else None,
+        "propad": sc.drawdown(kc[ticker]) if sc.traded(s) else None, "zmena_1r": sc.change(s, 252),
+        "cisla": {k: sc.num(info.get(k)) for k in ("marketCap", "forwardPE", "revenueGrowth", "operatingMargins")}, "metriky": m,
+        "momentum": sc.momentum(kc, ticker, BENCHMARK),
+        **load_news(f'"{row["nazev"]}" akcie OR stock'),
+        "meta": {**price_meta(s.to_frame(), at), "firmy_stazeno": iso(iat)}, "reserse": storage.research(uid(user), f"firma:{ticker}")})
+
+
+class ResearchIn(BaseModel):
+    typ: Literal["tema", "firma", "objevy"]
+    id: str = ""
+    tema: str | None = None
+
+
+@app.post("/api/reserse")
+def do_research(body: ResearchIn, user: User):
+    if DEMO:
+        raise HTTPException(400, "V ukázkovém režimu je AI rešerše vypnutá, aby nehodnotila simulovaná data.")
+    if user["id"] not in accounts.keys:
+        raise HTTPException(402, "Nejdřív si připoj svého Clauda.")
+    if body.typ == "objevy":
+        key, schema, n = "objevy", research.NovaTemata, 12
+        prompt = research.discover_prompt([t["nazev"] for t in THEMES.values()])
+    elif body.typ == "tema":
+        if body.id not in THEMES:
+            raise HTTPException(404, "Takové téma neznám.")
+        states, source = theme_states()
+        st = states[body.id]
+        key, schema, n = f"tema:{body.id}", research.Tema, 8
+        prompt = research.theme_prompt(st["nazev"], st["popis"], clean({
+            "zmena_zajmu_28_dni_proti_6_mesicum": st["zajem"], "zajem_meren_podle": source["zdroj"], "firmy_proti_svetovemu_trhu_3_mesice": st["cena"], "faze": st["faze_nazev"],
+            "firmy": [{"nazev": x[1], "ticker": x[0]} for x in THEMES[body.id]["firmy"]]}))
+    else:
+        t, px, _, info, _, row, g, _, m, kc = firm_data(body.id, body.tema)
+        key, schema, n = f"firma:{t}", research.RozborFirmy, 8
+        prompt = research.firm_prompt(row["nazev"], t, row["tema_nazev"], clean({
+            "cisla": {k: v for k, v in info.items() if k not in ("roky", "den", "kurz")}, "vypoctene_ukazatele": m, "zmena_ceny_3_mesice": row["zmena_3m"], "kolisavost_rocne": sc.volatility(px[t]),
+            "ceny_k": px.index[-1].date().isoformat()}))
+    result = research.run(prompt, schema, accounts.keys[user["id"]], n)
+    storage.save_research(user["id"], key, result)
+    return result
+
+
+class AccountIn(BaseModel):
+    jmeno: str = Field(max_length=80)
+    heslo: str = Field(max_length=200)
+
+
+class KeyIn(BaseModel):
+    klic: str = Field(min_length=10, max_length=300)
+
+
+def account_view(user: dict | None) -> dict:
+    return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys)}
+
+
+def signed(user: dict) -> JSONResponse:
+    response = JSONResponse(account_view(user))
+    response.set_cookie(COOKIE, accounts.open_session(user["id"]), max_age=accounts.MONTH, httponly=True, samesite="strict")
+    return response
+
+
+@app.exception_handler(accounts.AccountError)
+def account_failed(_, e):
+    return JSONResponse({"detail": str(e)}, 400)
+
+
+@app.get("/api/ucet")
+def get_account(user: Visitor):
+    return account_view(user)
+
+
+@app.post("/api/registrace")
+def register(body: AccountIn):
+    return signed(accounts.register(body.jmeno, body.heslo))
+
+
+@app.post("/api/prihlaseni")
+def login(body: AccountIn):
+    return signed(accounts.login(body.jmeno, body.heslo))
+
+
+@app.post("/api/odhlaseni")
+def logout(request: Request):
+    accounts.close_session(request.cookies.get(COOKIE, ""))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(COOKIE)
+    return response
+
+
+@app.post("/api/klic")
+def set_key(body: KeyIn, user: User):
+    key = body.klic.strip()
+    verified = research.check_key(key)
+    accounts.keys[user["id"]] = key
+    return {"overeno": verified}
+
+
+@app.delete("/api/klic")
+def del_key(user: User):
+    accounts.keys.pop(user["id"], None)
+    return {"ok": True}
+
+
+@app.post("/api/obnovit")
+def refresh():
+    cache.expire()
+    return {"ok": True}
+
+
+# --- moje akcie ---------------------------------------------------------
+
+class BuyIn(BaseModel):
+    ticker: str = Field(max_length=15)
+    castka: float = Field(gt=0, le=1e9)
+
+
+class EntryIn(BaseModel):
+    ticker: str = Field(max_length=15)
+    typ: Literal["sleduji", "mam"] = "sleduji"
+    horizont: str
+    tema: str | None = None
+    castka: float | None = Field(None, gt=0, le=1e9)
+    datum: date | None = None
+    duvod: str = Field("", max_length=1000)
+    hranice: int | None = Field(None, ge=5, le=90)
+
+
+class EntryChange(BaseModel):
+    typ: Literal["mam", "prodano"] | None = None
+    castka: float | None = Field(None, gt=0, le=1e9)
+    datum: date | None = None
+    prodano: date | None = None
+    duvod: str | None = Field(None, max_length=1000)
+    hranice: int | None = Field(None, ge=5, le=90)
+
+
+class SettingsIn(BaseModel):
+    fondy: float = Field(ge=0, le=1e10)
+
+
+class PlanIn(BaseModel):
+    ted: float = Field(ge=0, le=1e10)
+    mesicne: float = Field(ge=0, le=1e8)
+    roky: int = Field(ge=1, le=50)
+    cil: float | None = Field(None, gt=0, le=1e12)
+    poplatek: float = Field(0.2, ge=0, le=5)  # procent ročně
+
+
+def past(d: date | None) -> date:
+    d = d or date.today()
+    if d > date.today() or d.year < 1990:
+        raise HTTPException(400, "Datum musí být v minulosti.")
+    return d
+
+
+def czk_series(tickers: list[str], since: str) -> tuple[dict[str, pd.Series], pd.Series]:
+    """Ceny v korunách pro firmy i světový fond. Začíná o dva roky dřív, aby šlo spočítat riziko."""
+    start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
+    info, _ = load_info(sorted(tickers)) if set(tickers) - set(all_tickers()) else load_info(all_tickers())
+    cur = {t: info.get(t, {}).get("currency") for t in tickers}
+    need = sorted({*tickers, BENCHMARK, "USDCZK=X", *filter(None, map(portfolio.pair, cur.values()))})
+    hist, _ = cache.get(("historie", start, *need), 1800, lambda: feed.history(need, start))
+    return {t: portfolio.in_czk(hist, t, cur[t]) for t in tickers}, portfolio.in_czk(hist, BENCHMARK, "USD")
+
+
+def current_verdict(ticker: str, horizon: str, theme: str | None) -> str | None:
+    try:
+        row = firm_data(ticker, theme)[5]
+        return row["zavery"][horizon]["zaver"]
+    except (HTTPException, sources.SourceError, KeyError):
+        return None
+
+
+def my_view(user: dict) -> dict:
+    entries, funds = storage.journal(user["id"]), storage.settings(user["id"])["fondy"]
+    if not entries:
+        return portfolio.build([], {}, pd.Series(dtype=float), funds, {}, {})
+    tickers = sorted({e["ticker"] for e in entries})
+    series, world = czk_series(tickers, min(e["datum"] for e in entries))
+    view = portfolio.build(entries, series, world, funds, {}, {t: THEMES[th]["nazev"] if (th := main_theme(t)) else None for t in tickers})
+    # Závěr se porovnává na stejnou dobu, na jakou byl uložen.
+    for r in view["zaznamy"]:
+        if r["typ"] != "prodano":
+            r["zaver_ted"] = current_verdict(r["ticker"], r["horizont"], r.get("tema"))
+            r["upozorneni"] = portfolio.watch(r, r["zisk"], r["zaver_ted"], r["podil"], date.today())
+    return view
+
+
+@app.get("/api/moje")
+def get_mine(user: User):
+    view = my_view(user)
+    order = {"mam": 0, "sleduji": 1, "prodano": 2}
+    view["zaznamy"].sort(key=lambda r: (order[r["typ"]], -len(r["upozorneni"]), -(r["hodnota"] or 0)))
+    return clean(view)
+
+
+@app.post("/api/moje")
+def add_mine(body: EntryIn, user: User):
+    if body.horizont not in sc.HORIZONS:
+        raise HTTPException(400, "Neznámý horizont.")
+    if body.typ == "mam" and not body.castka:
+        raise HTTPException(400, "Doplň, kolik to stálo.")
+    when = past(body.datum)
+    found = firm_data(body.ticker, body.tema)
+    t, row = found[0], found[5]
+    for old in storage.journal(user["id"]):
+        if old["typ"] == "sleduji" and old["ticker"] == t:  # koupená nebo znovu uložená firma nahradí sledování
+            storage.delete_entry(user["id"], old["id"])
+    storage.add_entry(user["id"], {"verze": sc.VERSION, "ticker": t, "nazev": row["nazev"], "tema": row["tema"], "typ": body.typ, "datum": when.isoformat(), "horizont": body.horizont,
+                                   "zaver": row["zavery"][body.horizont]["zaver"], "castka": body.castka, "duvod": body.duvod.strip(), "hranice": body.hranice})
+    return {"ok": True}
+
+
+@app.patch("/api/moje/{entry_id}")
+def change_mine(entry_id: str, body: EntryChange, user: User):
+    entry = next((e for e in storage.journal(user["id"]) if e["id"] == entry_id), None)
+    if not entry:
+        raise HTTPException(404, "Tenhle záznam už neexistuje.")
+    changes = body.model_dump(exclude_unset=True, exclude_none=True, mode="json")
+    if body.typ == "mam":
+        if not (body.castka or entry["castka"]):
+            raise HTTPException(400, "Doplň, kolik to stálo.")
+        changes["datum"] = past(body.datum).isoformat()
+    elif body.datum:
+        past(body.datum)
+    if body.typ == "prodano":
+        end = past(body.prodano)
+        if entry["typ"] != "mam" or end.isoformat() < entry["datum"]:
+            raise HTTPException(400, "Prodej nemůže být dřív než nákup.")
+        changes["prodano"] = end.isoformat()
+    storage.update_entry(user["id"], entry_id, changes)
+    return {"ok": True}
+
+
+@app.delete("/api/moje/{entry_id}")
+def del_mine(entry_id: str, user: User):
+    storage.delete_entry(user["id"], entry_id)
+    return {"ok": True}
+
+
+@app.post("/api/nastaveni")
+def set_settings(body: SettingsIn, user: User):
+    storage.save_settings(user["id"], {"fondy": body.fondy})
+    return {"ok": True}
+
+
+@app.post("/api/nakup")
+def before_buy(body: BuyIn, user: Visitor):
+    """Kontrola před nákupem. Bez účtu ukáže jen riziko samotné firmy."""
+    ticker = body.ticker.upper()
+    if not TICKER.match(ticker):
+        raise HTTPException(400, "Ticker obsahuje nepovolené znaky.")
+    owned = [e for e in storage.journal(user["id"]) if e["typ"] == "mam"] if user else []
+    funds = storage.settings(user["id"])["fondy"] if user else 0.0
+    tickers = sorted({ticker, *(e["ticker"] for e in owned)})
+    series, world = czk_series(tickers, min([e["datum"] for e in owned], default=date.today().isoformat()))
+    values: dict[str, float] = {}
+    for e in owned:
+        if g := portfolio.growth(series[e["ticker"]], e["datum"]):
+            values[e["ticker"]] = values.get(e["ticker"], 0) + e["castka"] * g
+    return clean(portfolio.before_buy(ticker, body.castka, series, world, values, funds))
+
+
+@app.post("/api/plan")
+def plan(body: PlanIn):
+    def run(mean, fee=body.poplatek):
+        return portfolio.simulate(body.ted, body.mesicne, body.roky, body.cil, (1 + mean) * (1 - fee / 100) - 1, portfolio.WORLD_SD)
+
+    main = run(portfolio.REAL_RETURN)
+    return main | {
+        "opatrne": run(portfolio.CAUTIOUS_RETURN), "stoji_poplatek": run(portfolio.REAL_RETURN, 0)["roky"][-1][1] - main["roky"][-1][1],
+        "vynos": portfolio.REAL_RETURN, "vynos_opatrny": portfolio.CAUTIOUS_RETURN, "kolisavost": portfolio.WORLD_SD}
+
+
+@app.get("/api/skore")
+def scoreboard():
+    snaps = [s for s in storage.snapshots() if s["verze"] == sc.VERSION]
+    if not snaps:
+        return {"od": None, "tydnu": 0, "zaveru": 0, "horizonty": {}}
+    series, world = czk_series(sorted({t for s in snaps for t in s["zavery"]}), snaps[0]["den"])
+    return clean({"od": snaps[0]["den"], "tydnu": len(snaps), "zaveru": sum(len(s["zavery"]) for s in snaps),
+                  "horizonty": portfolio.score(snaps, series, world, sc.HORIZONS)})
+
+
+@app.get("/")
+def index():
+    return FileResponse(WEB / "index.html")
+
+
+app.mount("/", StaticFiles(directory=WEB))
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.environ.get("PORT", 8000))
+    if os.environ.get("AKCIE_NO_BROWSER") != "1":
+        threading.Timer(1.5, webbrowser.open, [f"http://localhost:{port}"]).start()
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

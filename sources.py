@@ -1,0 +1,254 @@
+"""Stahování faktů. Co se nepodaří získat, se vrací jako chybějící, nikdy se nedomýšlí."""
+from __future__ import annotations
+
+import html
+import re
+import unicodedata
+import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
+
+import pandas as pd
+import requests
+
+import storage
+
+HEADERS = {"User-Agent": "akcie-trendy/1.0 (personal research tool)"}
+INFO_KEYS = ["currency", "financialCurrency", "marketCap", "forwardPE", "revenueGrowth", "operatingMargins", "totalCash", "totalDebt",
+             "ebitda", "freeCashflow", "sector", "longName", "shortName"]
+STATEMENTS = {
+    "income_stmt": {"trzby": ["Total Revenue", "Operating Revenue"], "hruby_zisk": ["Gross Profit"], "zisk": ["Net Income", "Net Income Common Stockholders", "Net Income Including Noncontrolling Interests"], "ebit": ["EBIT", "Operating Income"]},
+    "balance_sheet": {"aktiva": ["Total Assets"], "obezna": ["Current Assets"], "kratke_zavazky": ["Current Liabilities"],
+                      "dlouhy_dluh": ["Long Term Debt"], "akcie": ["Ordinary Shares Number"], "nerozdeleny_zisk": ["Retained Earnings"],
+                      "vlastni_kapital": ["Total Equity Gross Minority Interest", "Stockholders Equity"]},
+    "cashflow": {"provozni_hotovost": ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"]},
+}
+
+
+class SourceError(Exception):
+    """Zdroj neodpověděl. Výjimka se neukládá do mezipaměti, další pokus proběhne znovu."""
+
+
+def clean_prices(close: pd.DataFrame) -> pd.DataFrame:
+    close = close.dropna(axis=1, how="all").sort_index()
+    if close.empty:
+        return close
+    idx = pd.DatetimeIndex(close.index)
+    close.index = (idx.tz_localize(None) if idx.tz is not None else idx).normalize()
+    # Burzy mají různé svátky; krátkou mezeru doplní poslední známá cena.
+    return close.groupby(level=0).last().ffill(limit=5)
+
+
+def prices(tickers: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Denní zavírací ceny a objemy obchodů za dva roky."""
+    import yfinance as yf
+
+    try:
+        raw = yf.download(list(tickers), period="2y", progress=False, auto_adjust=True)
+    except Exception as e:  # yfinance vyhazuje mnoho různých typů
+        raise SourceError("Yahoo Finance neodpovídá.") from e
+    if raw is None or raw.empty or "Close" not in raw:
+        raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
+    out = clean_prices(raw["Close"])
+    if out.empty:
+        raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
+    volume = raw["Volume"].reindex(columns=out.columns)
+    volume.index = pd.DatetimeIndex(volume.index).tz_localize(None).normalize()
+    return out, volume.sort_index()
+
+
+def history(tickers: list[str], start: str) -> pd.DataFrame:
+    """Delší historie cen a kurzů pro vyhodnocení nákupů."""
+    import yfinance as yf
+
+    try:
+        raw = yf.download(list(tickers), start=start, progress=False, auto_adjust=True)
+    except Exception as e:
+        raise SourceError("Yahoo Finance neodpovídá.") from e
+    if raw is None or raw.empty or "Close" not in raw:
+        raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
+    out = clean_prices(raw["Close"])
+    # Některé kurzy ke koruně Yahoo nevede (třeba hongkongský dolar), dopočítají se přes americký.
+    missing = [t for t in tickers if t.endswith("CZK=X") and t not in out]
+    if missing and "USDCZK=X" in out:
+        usd = yf.download([t[:3] + "=X" for t in missing], start=start, progress=False)["Close"]
+        for t in missing:
+            if t[:3] + "=X" in usd:
+                out[t] = out["USDCZK=X"] / usd[t[:3] + "=X"].reindex(out.index).ffill()
+    return out
+
+
+def _info(ticker: str) -> dict:
+    import yfinance as yf
+
+    try:
+        t = yf.Ticker(ticker)
+        info = t.info or {}
+        out = {k: info[k] for k in INFO_KEYS if info.get(k) is not None}
+        if not out.get("marketCap"):
+            return out
+        frames = {name: getattr(t, name) for name in STATEMENTS}
+    except Exception:  # yfinance vyhazuje mnoho různých typů
+        return {}
+    dates = sorted(frames["balance_sheet"].columns, reverse=True)[:4]
+    years: dict = {"datum": [f"{d:%Y-%m-%d}" for d in dates]}
+    for name, rows in STATEMENTS.items():
+        df = frames[name].reindex(columns=dates)
+        for key, labels in rows.items():
+            row = next((df.loc[x] for x in labels if x in df.index), None)
+            years[key] = [] if row is None else [None if pd.isna(v) else float(v) for v in row]
+    return {**out, "roky": years} if dates else out
+
+
+def _rates(pairs: set[tuple[str, str]]) -> dict[tuple[str, str], float]:
+    import yfinance as yf
+
+    if not pairs:
+        return {}
+    names = {f"{a}{b}=X": (a, b) for a, b in pairs}
+    try:
+        close = yf.download(list(names), period="10d", progress=False, auto_adjust=True)["Close"].ffill().iloc[-1]
+    except Exception:
+        return {}
+    return {names[n]: float(v) for n, v in close.items() if n in names and pd.notna(v)}
+
+
+def _pair(info: dict) -> tuple[str, str] | None:
+    # Londýn uvádí cenu v pencích, tržní hodnotu ale v librách.
+    a = {"GBp": "GBP", "ILA": "ILS", "ZAc": "ZAR"}.get(info.get("currency"), info.get("currency"))
+    return (a, info["financialCurrency"]) if a and info.get("financialCurrency") else None
+
+
+def fetch_info(tickers: list[str]) -> dict[str, dict]:
+    with ThreadPoolExecutor(6) as pool:
+        new = {t: i for t, i in zip(tickers, pool.map(_info, tickers)) if i}
+    rates = _rates({p for i in new.values() if (p := _pair(i)) and p[0] != p[1]})
+    for i in new.values():
+        p = _pair(i)
+        i["kurz"] = None if p is None else 1.0 if p[0] == p[1] else rates.get(p)
+    return new
+
+
+def fundamentals(tickers: list[str]) -> dict[str, dict]:
+    """Údaje z účetnictví se mění zřídka, proto stačí stáhnout jednou denně."""
+    today = date.today().isoformat()
+    saved = {t: v for t, v in storage.read("firmy.json", {}).items() if v.get("den") == today}
+    missing = [t for t in tickers if t not in saved]
+    new = {t: {**i, "den": today} for t, i in fetch_info(missing).items()} if missing else {}
+    if new:
+        storage.write("firmy.json", {**saved, **new})
+    out = {t: {**saved, **new}.get(t, {}) for t in tickers}
+    if not any(out.values()):
+        raise SourceError("Yahoo Finance nevrátilo údaje o firmách.")
+    return out
+
+
+def plain(text: str) -> str:
+    """Bez háčků a čárek a malými písmeny."""
+    return "".join(x for x in unicodedata.normalize("NFKD", text) if not unicodedata.combining(x)).lower()
+
+
+# Yahoo vede české firmy bez diakritiky.
+CZECH = {"KOMB.PR": "Komerční banka", "TABAK.PR": "Philip Morris ČR", "DSPW.PR": "Doosan Škoda Power", "KOFOL.PR": "Kofola ČeskoSlovensko",
+         "MONET.PR": "Moneta Money Bank", "ERBAG.PR": "Erste Group Bank", "PRIUA.PR": "Primoco UAV", "COLT.PR": "Colt CZ Group"}
+
+
+def search(query: str) -> dict:
+    """Firmy podle názvu nebo zkratky, z celého světa. Fondy jen spočítá, aplikace je nehodnotí."""
+    import yfinance as yf
+
+    q = plain(query)
+    out = [{"ticker": t, "nazev": n, "burza": "Praha"} for t, n in CZECH.items() if q in plain(n)]
+    funds = 0
+    for attempt in dict.fromkeys([q, q.split()[0]]):
+        try:
+            quotes = yf.Search(attempt, max_results=10, news_count=0).quotes
+        except Exception as e:
+            if out:
+                break
+            raise SourceError("Hledání na Yahoo Finance neodpovídá.") from e
+        funds += sum(x.get("quoteType") == "ETF" for x in quotes)
+        out += [{"ticker": x["symbol"], "nazev": CZECH.get(x["symbol"]) or " ".join((x.get("longname") or x.get("shortname") or x["symbol"]).split()),
+                 "burza": x.get("exchDisp", "")} for x in quotes if x.get("quoteType") == "EQUITY" and x.get("symbol")]
+        if out or funds:
+            break
+    seen = set()
+    return {"firmy": [f for f in out if not (f["ticker"] in seen or seen.add(f["ticker"]))], "fond": funds > 0 and not out}
+
+
+def _views(article: str, start: date, end: date) -> dict[str, float]:
+    url = ("https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/"
+           f"{quote(article.replace(' ', '_'), safe='')}/daily/{start:%Y%m%d}/{end:%Y%m%d}")
+    r = requests.get(url, headers=HEADERS, timeout=15)
+    if r.status_code == 404:
+        return {}
+    r.raise_for_status()
+    return {f"{pd.to_datetime(i['timestamp'][:8]):%Y-%m-%d}": i["views"] for i in r.json()["items"]}
+
+
+def pageviews(articles: list[str]) -> pd.DataFrame:
+    """Šetrně k Wikipedii: jeden dotaz po druhém, na disk se ukládá a dotahují se jen chybějící dny."""
+    saved = storage.read("zajem.json", {})
+    end = date.today() - timedelta(days=1)
+    first = end - timedelta(days=370)
+    for a in articles:
+        have = saved.get(a, {"den": "", "data": {}})
+        if have["den"] == date.today().isoformat():
+            continue
+        start = max(first, date.fromisoformat(max(have["data"])) + timedelta(days=1)) if have["data"] else first
+        try:
+            new = _views(a, start, end) if start <= end else {}
+        except (requests.RequestException, ValueError, KeyError):
+            break  # limit nebo výpadek: dál nenaléhat, zbytek dotáhne další pokus
+        data = {d: v for d, v in {**have["data"], **new}.items() if d >= first.isoformat()}
+        saved[a] = {"den": date.today().isoformat(), "data": data}
+        storage.write("zajem.json", saved)
+        time.sleep(0.3)
+    got = {a: pd.Series(saved[a]["data"], dtype=float) for a in articles if saved.get(a, {}).get("data")}
+    if not got:
+        raise SourceError("Wikipedie teď neodpovídá.")
+    out = pd.DataFrame(got)
+    out.index = pd.to_datetime(out.index)
+    return out.sort_index()
+
+
+def parse_news(xml: bytes, limit: int = 8) -> list[dict]:
+    out, seen = [], set()
+    for item in ET.fromstring(xml).iter("item"):
+        source = (item.findtext("source") or "").strip()
+        title = html.unescape(item.findtext("title") or "").strip()
+        if source and title.endswith(f" - {source}"):
+            title = title[: -len(source) - 3]
+        link = (item.findtext("link") or "").strip()
+        key = re.sub(r"\W+", "", title.lower())
+        if not key or key in seen or not link.startswith(("https://", "http://")):
+            continue
+        seen.add(key)
+        try:
+            when = parsedate_to_datetime(item.findtext("pubDate") or "").date()
+        except (TypeError, ValueError):
+            when = None
+        out.append({"titulek": title, "zdroj": source, "url": link, "datum": when})
+    out.sort(key=lambda n: n["datum"] or date.min, reverse=True)
+    return out[:limit]
+
+
+def news(query: str) -> list[dict]:
+    """Nejdřív české zprávy, chybějící doplní anglické."""
+    out, failed = [], None
+    for lang in ("hl=cs&gl=CZ&ceid=CZ:cs", "hl=en-US&gl=US&ceid=US:en"):
+        try:
+            r = requests.get(f"https://news.google.com/rss/search?q={quote(query + ' when:30d')}&{lang}", headers=HEADERS, timeout=15)
+            r.raise_for_status()
+            have = {n["titulek"] for n in out}
+            out += [n for n in parse_news(r.content) if n["titulek"] not in have][: 6 - len(out)]
+        except (requests.RequestException, ET.ParseError) as e:
+            failed = e
+        if len(out) >= 6:
+            break
+    if failed and not out:
+        raise SourceError("Google News neodpovídá.") from failed
+    return out
