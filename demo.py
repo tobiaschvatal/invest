@@ -37,7 +37,7 @@ def fundamentals(tickers):
                  "zisk": row(-0.05, 0.15), "ebit": row(-0.03, 0.2), "provozni_hotovost": row(-0.02, 0.2), "obezna": row(0.2, 0.5),
                  "kratke_zavazky": row(0.1, 0.35), "dlouhy_dluh": row(0, 0.4), "akcie": [1e9, 1e9, 1e9, 1e9], "nerozdeleny_zisk": row(-0.1, 0.4),
                  "vlastni_kapital": row(0.3, 0.7)}
-        out[t] = {"currency": "USD", "financialCurrency": "USD", "kurz": 1.0, "marketCap": cap, "forwardPE": float(r.uniform(9, 60)),
+        out[t] = {"currency": "USD", "financialCurrency": "USD", "sector": "Technology", "country": "United States", "kurz": 1.0, "marketCap": cap, "forwardPE": float(r.uniform(9, 60)),
                   "revenueGrowth": float(r.normal(0.12, 0.15)), "operatingMargins": float(r.normal(0.15, 0.13)), "totalDebt": cap * 0.1,
                   "totalCash": cap * 0.05, "ebitda": cap * float(r.uniform(-0.01, 0.12)), "freeCashflow": cap * float(r.uniform(-0.02, 0.07)), "roky": years}
     return out
@@ -67,6 +67,10 @@ def listing(tickers, start):
 
 def by_isin(isin):
     return []
+
+
+def world_sectors():
+    return {"Technology": 0.3, "Financial Services": 0.2, "Industrials": 0.5}
 
 
 def events(ticker):

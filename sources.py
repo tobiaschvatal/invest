@@ -15,10 +15,11 @@ import pandas as pd
 import requests
 
 import storage
+from themes import BENCHMARK
 
 HEADERS = {"User-Agent": "akcie-trendy/1.0 (personal research tool)"}
 INFO_KEYS = ["currency", "financialCurrency", "marketCap", "forwardPE", "revenueGrowth", "operatingMargins", "totalCash", "totalDebt",
-             "ebitda", "freeCashflow", "sector", "longName", "shortName"]
+             "ebitda", "freeCashflow", "sector", "country", "longName", "shortName"]
 STATEMENTS = {
     "income_stmt": {"trzby": ["Total Revenue", "Operating Revenue"], "hruby_zisk": ["Gross Profit"], "zisk": ["Net Income", "Net Income Common Stockholders", "Net Income Including Noncontrolling Interests"], "ebit": ["EBIT", "Operating Income"]},
     "balance_sheet": {"aktiva": ["Total Assets"], "obezna": ["Current Assets"], "kratke_zavazky": ["Current Liabilities"],
@@ -124,6 +125,19 @@ def _filings(yahoo: list[dict]) -> list[dict]:
         return plain_list
 
 
+def world_sectors() -> dict[str, float]:
+    """Kolik má světový fond v jednotlivých oborech. Klíče jsou stejné jako u firem."""
+    import yfinance as yf
+
+    try:
+        raw = yf.Ticker(BENCHMARK).funds_data.sector_weightings
+    except Exception as e:  # yfinance vyhazuje mnoho různých typů
+        raise SourceError("Yahoo Finance nevrátilo složení světového fondu.") from e
+    if not raw:
+        raise SourceError("Yahoo Finance nevrátilo složení světového fondu.")
+    return {{"realestate": "Real Estate"}.get(k, k.replace("_", " ").title()): float(v) for k, v in raw.items()}
+
+
 def events(ticker: str) -> dict:
     """Čtvrtletní výsledky, jejich další termín, dividendy a oznámení. Co zdroj neví, zůstane prázdné."""
     import yfinance as yf
@@ -139,12 +153,12 @@ def events(ticker: str) -> dict:
     calendar, ok1 = part(lambda: t.calendar or {}, {})
     quarters, ok2 = part(lambda: t.quarterly_income_stmt, pd.DataFrame())
     paid, ok3 = part(lambda: [(f"{d:%Y-%m-%d}", float(v)) for d, v in t.dividends.tail(30).items()], [])
-    filings, _ = part(lambda: _filings(t.sec_filings or []), [])
+    filings, ok4 = part(lambda: _filings(t.sec_filings or []), [])
     if not (ok1 or ok2 or ok3):
         raise SourceError("Yahoo Finance neodpovídá.")
     value = lambda labels, c: next((float(quarters.loc[x, c]) for x in labels if x in quarters.index and pd.notna(quarters.loc[x, c])), None)
     when = [d for d in calendar.get("Earnings Date") or [] if d >= date.today()]
-    return {"vysledky_kdy": min(when).isoformat() if when else None, "odhad": len(when) > 1 or bool(calendar.get("Is Earnings Date Estimate")), "dividendy": paid, "oznameni": filings,
+    return {"vysledky_kdy": min(when).isoformat() if when else None, "odhad": len(when) > 1 or bool(calendar.get("Is Earnings Date Estimate")), "dividendy": paid, "oznameni": filings, "uplne": ok1 and ok2 and ok3 and ok4,
             "ctvrtleti": [{"do": f"{c:%Y-%m-%d}", "trzby": value(STATEMENTS["income_stmt"]["trzby"], c), "zisk": value(STATEMENTS["income_stmt"]["zisk"], c)} for c in quarters.columns]}
 
 
@@ -200,7 +214,12 @@ def _pair(info: dict) -> tuple[str, str] | None:
 
 def fetch_info(tickers: list[str]) -> dict[str, dict]:
     with ThreadPoolExecutor(6) as pool:
-        new = {t: i for t, i in zip(tickers, pool.map(_info, tickers)) if i}
+        new = dict(zip(tickers, pool.map(_info, tickers)))
+    # Yahoo při souběhu občas některý dotaz odmítne. Podruhé se ptá po jednom.
+    if len(failed := [t for t in tickers if not (new[t].get("currency") and new[t].get("sector"))]) < len(tickers) or len(tickers) < 4:
+        for t in failed[:12]:
+            new[t] = _info(t) or new[t]
+    new = {t: i for t, i in new.items() if i.get("currency")}
     rates = _rates({p for i in new.values() if (p := _pair(i)) and p[0] != p[1]})
     for i in new.values():
         p = _pair(i)
@@ -211,12 +230,17 @@ def fetch_info(tickers: list[str]) -> dict[str, dict]:
 def fundamentals(tickers: list[str]) -> dict[str, dict]:
     """Údaje z účetnictví se mění zřídka, proto stačí stáhnout jednou denně."""
     today = date.today().isoformat()
-    saved = {t: v for t, v in storage.read("firmy.json", {}).items() if v.get("den") == today}
+    stored = storage.read("firmy.json", {})
+    saved = {t: v for t, v in stored.items() if v.get("den") == today and v.get("sada") == INFO_KEYS and v.get("sector")}
     missing = [t for t in tickers if t not in saved]
-    new = {t: {**i, "den": today} for t, i in fetch_info(missing).items()} if missing else {}
+    new = {t: {**i, "den": today, "sada": INFO_KEYS} for t, i in fetch_info(missing).items()} if missing else {}
+    partial = {t: {**new.pop(t), "starsi": True} for t in [t for t, i in new.items() if not i.get("sector")]}  # bez oboru by se banka počítala jako běžná firma
     if new:
-        storage.write("firmy.json", {**saved, **new})
-    out = {t: {**saved, **new}.get(t, {}) for t in tickers}
+        storage.write("firmy.json", {**stored, **new})
+    # Když se dnešní údaje nepodaří stáhnout, poslouží poslední známé, nejvýš týden staré.
+    week = (date.today() - timedelta(days=7)).isoformat()
+    older = {t: {**v, "starsi": True} for t, v in stored.items() if v.get("den", "") >= week}
+    out = {t: saved.get(t) or new.get(t) or older.get(t) or partial.get(t, {}) for t in tickers}
     if not any(out.values()):
         raise SourceError("Yahoo Finance nevrátilo údaje o firmách.")
     return out

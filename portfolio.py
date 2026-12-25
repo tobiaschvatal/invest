@@ -27,8 +27,8 @@ def pair(currency: str | None) -> str | None:
 
 
 SUFFIX = {"PR": "CZK", "DE": "EUR", "F": "EUR", "PA": "EUR", "AS": "EUR", "MI": "EUR", "MC": "EUR", "BR": "EUR", "HE": "EUR", "VI": "EUR", "SG": "EUR", "MU": "EUR",
-          "DU": "EUR", "LS": "EUR", "L": "GBP", "SW": "CHF", "ST": "SEK", "CO": "DKK", "OL": "NOK", "WA": "PLN", "T": "JPY", "HK": "HKD", "TO": "CAD", "AX": "AUD"}
-FX = sorted(f"{x}CZK=X" for x in {*SUFFIX.values(), "USD"} - {"CZK"})
+          "DU": "EUR", "LS": "EUR", "L": "GBp", "SW": "CHF", "ST": "SEK", "CO": "DKK", "OL": "NOK", "WA": "PLN", "T": "JPY", "HK": "HKD", "TO": "CAD", "AX": "AUD"}
+FX = sorted(f"{x}CZK=X" for x in {*map(unit, SUFFIX.values()), "USD"} - {"CZK"})
 
 
 def currency_of(ticker: str, info: dict | None = None) -> str | None:

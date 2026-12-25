@@ -1,14 +1,11 @@
 import os
 import sys
-import tempfile
 import threading
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-os.environ["AKCIE_DEMO"] = "1"
-os.environ["AKCIE_DATA"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 import numpy as np

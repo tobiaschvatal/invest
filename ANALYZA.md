@@ -31,17 +31,17 @@ Hranice 10 % na jednu firmu je zvyk, studie ji nedokládá. Podmínka pro nové 
 - Hledání nezvládalo háčky.
 
 ### Vzhled
-Typické znaky AI webů jsou výchozí písmo, fialové přechody, mřížky stejných karet a ikon. Z [prosby.ai](https://prosby.ai/) je převzatý princip, ne podoba: jedna sytá barva přes celou plochu, velké těsné písmo, bodová textura a list, který přes ni najede. Vlastní je zelená s korálovou ručičkou, písmo Rethink Sans a číselník, kde každý rozsvícený bod je skutečná firma.
+Typické znaky AI webů jsou výchozí písmo, fialové přechody, mřížky stejných karet a ikon. Z [prosby.ai](https://prosby.ai/) je převzatý princip, ne podoba: jedna sytá barva přes celou plochu, velké těsné písmo, bodová textura a list, který přes ni najede. Vlastní je tmavě zelená se žlutozelenou ručičkou, písmo Rethink Sans a číselník, kde každý rozsvícený bod je skutečná firma.
 Hledání je hned nahoře a funguje bez registrace. Účet je potřeba až ve chvíli, kdy je co uložit.
 
 ### Co záměrně chybí
 Sociální síť, kopírování obchodů, denní signály, jediná „férová cena“, daňové přiznání a obrázky závěrů ke sdílení. Veřejná doporučení mají totiž [zákonné náležitosti](https://www.cnb.cz/cs/dohled-financni-trh/ochrana-spotrebitele/upozorneni/Upozorneni-Ceske-narodni-banky-pro-influencery-v-oblasti-financi). Před zveřejněním nebo propagací je potřeba právník.
 
 ### Co dál by dávalo smysl
-Rozložení peněz podle oborů a měn, dividendy po zdanění, české fondy a DIP.
+Dividendy po zdanění, české fondy a DIP.
 
 ### Co ukázal trh s aplikacemi (Acquire.com a TrustMRR, 25. 12. 2026)
-Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Kompas nepřebírá, protože časté obchodování výsledky zhoršuje. Převzatý je přehled změn u vlastněných firem s připomenutím důvodu nákupu, dál se vyplatí rozložení peněz.
+Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Kompas nepřebírá, protože časté obchodování výsledky zhoršuje. Převzatý je přehled změn u vlastněných firem s připomenutím důvodu nákupu, i rozložení peněz podle oborů, zemí a měn.
 
 ## 1. Co má aplikace umět
 

@@ -30,6 +30,7 @@ import scoring as sc
 import sources
 import srovnani
 import storage
+import rozlozeni
 import zmeny
 from themes import BENCHMARK, THEMES, all_tickers, firm_name, link_of, themes_of
 
@@ -67,6 +68,11 @@ class Cache:
                     raise
                 log.warning("Zdroj %s neodpovídá, používám starší data.", key)
             return self.data[key]
+
+    def get_full(self, key, ttl, fn, full):
+        """Neúplnou odpověď si pamatuje jen chvíli, aby výpadek zdroje neschoval údaje na půl dne."""
+        old = self.data.get(key)
+        return self.get(key, ttl if not old or full(old[0]) else min(ttl, 300), fn)
 
     def expire(self):
         with self.guard:
@@ -141,7 +147,7 @@ def crowns(px, info=None):
 
 def load_info(tickers):
     try:
-        return cache.get(("info", *sorted(tickers)), 43200, lambda: feed.fundamentals(sorted(tickers)))
+        return cache.get_full(("info", *sorted(tickers)), 43200, lambda: feed.fundamentals(sorted(tickers)), lambda d: all(v and not v.get("starsi") for v in d.values()))
     except sources.SourceError:
         return {}, None
 
@@ -352,7 +358,7 @@ def do_research(body: ResearchIn, user: User):
         t, px, _, info, _, row, g, _, m, kc = firm_data(body.id, body.tema)
         key, schema, n = f"firma:{t}", research.RozborFirmy, 8
         prompt = research.firm_prompt(row["nazev"], t, row["tema_nazev"], clean({
-            "cisla": {k: v for k, v in info.items() if k not in ("roky", "den", "kurz")}, "vypoctene_ukazatele": m, "zmena_ceny_3_mesice": row["zmena_3m"], "kolisavost_rocne": sc.volatility(px[t]),
+            "cisla": {k: v for k, v in info.items() if k not in ("roky", "den", "sada", "starsi", "kurz")}, "vypoctene_ukazatele": m, "zmena_ceny_3_mesice": row["zmena_3m"], "kolisavost_rocne": sc.volatility(px[t]),
             "ceny_k": px.index[-1].date().isoformat()}))
     result = research.run(prompt, schema, accounts.keys[user["id"]], n)
     storage.save_research(user["id"], key, result)
@@ -476,7 +482,7 @@ def czk_series(tickers: list[str], since: str) -> tuple[dict[str, pd.Series], pd
     """Ceny v korunách pro firmy i světový fond. Začíná o dva roky dřív, aby šlo spočítat riziko."""
     start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
     info, _ = load_info(sorted(tickers)) if set(tickers) - set(all_tickers()) else load_info(all_tickers())
-    cur = {t: info.get(t, {}).get("currency") for t in tickers}
+    cur = {t: portfolio.currency_of(t, info.get(t)) for t in tickers}
     need = sorted({*tickers, BENCHMARK, "USDCZK=X", *filter(None, map(portfolio.pair, cur.values()))})
     hist, _ = cache.get(("historie", start, *need), 1800, lambda: feed.history(need, start))
     return {t: portfolio.in_czk(hist, t, cur[t]) for t in tickers}, portfolio.in_czk(hist, BENCHMARK, "USD")
@@ -537,6 +543,25 @@ def get_mine(user: User):
     return clean(view)
 
 
+@app.get("/api/rozlozeni")
+def allocation(user: User):
+    entries, funds = storage.journal(user["id"]), storage.settings(user["id"])["fondy"]
+    held = sorted({e["ticker"] for e in entries if e["typ"] == "mam"})
+    if not held:
+        return {"obory": [], "zeme": [], "meny": [], "hlavni": None, "fondy": 0, "rozpocteno": False, "chybi": []}
+    series, world = czk_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
+    view = portfolio.build(entries, series, world, funds, {}, {})
+    info, _ = load_info(held)
+    if not info:
+        raise HTTPException(503, "Yahoo Finance teď neodpovídá, rozložení ukážu příště.")
+    try:
+        sectors = cache.get("obory_sveta", 86400, feed.world_sectors)[0]
+    except sources.SourceError:
+        sectors = {}
+    total = view["souhrn"]["celkem"]
+    return clean(rozlozeni.build(view["zaznamy"], funds / total if total else 0, info, sectors))
+
+
 class SeenIn(BaseModel):
     ticker: str = Field(max_length=15)
     klice: list[Annotated[str, Field(max_length=80)]] = Field(max_length=50)
@@ -552,7 +577,7 @@ def changes(user: User):
 
     def one(t):
         try:
-            return cache.get(("udalosti", t), 21600, lambda: feed.events(t))[0]
+            return cache.get_full(("udalosti", t), 21600, lambda: feed.events(t), lambda d: d.get("uplne", True))[0]
         except sources.SourceError:
             return None
 

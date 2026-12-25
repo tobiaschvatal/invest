@@ -388,6 +388,7 @@ const pages = {
         own.length || watch.length ? changesView() : null,
         own.length ? h("section", {}, head("Co máš", null, go("#/import", "Načíst od brokera", true)), byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? "neznámé" : kc(z.hodnota), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "od nákupu"), cell(pct(z.trh), "světový fond"), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
           h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, "Prodáno dnes"), del(z), z.bez_dane_od ? h("span", { class: "mute" }, `Bez daně od ${den(z.bez_dane_od)}`) : null))))) : null,
+        own.length ? spreadView() : null,
         watch.length ? h("section", {}, head("Co sleduješ"), watch.map(z => h("div", { class: "mam" }, name(z), cell(z.zaver_ted || "neznámé", "dnešní závěr"), cell(pct(z.zisk), "od uložení"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, "Než koupíš"), del(z))))) : null,
         sold.length ? h("section", {}, head("Prodané"), byFirm(sold).map(l => many(l, z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, `${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "výsledek"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, del(z)))))) : null,
         h("section", { style: "max-width:460px" }, field("Kolik máš v širokých fondech (Kč)", "Podle toho počítám, jak velká sázka je jedna firma.", funds)))];
@@ -505,6 +506,25 @@ const pages = {
   },
 };
 pages.denik = pages.moje;
+
+// Na čem peníze stojí. Délka pruhu je podíl ze všech peněz, čárka ukazuje světový fond.
+function spreadView() {
+  const box = h("section", {}, head("Na čem tvoje peníze stojí", h("span", { class: "nacita" }, "Zjišťuju obory a země…")));
+  const who = g => !g.firmy.length ? g.nazev === "Široké fondy" ? "firmy z celého světa" : "jen přes fondy" : g.firmy.slice(0, 2).join(", ") + (g.firmy.length > 2 ? ` a ${g.firmy.length - 2} ${g.firmy.length < 7 ? "další" : "dalších"}` : "");
+  const share = x => x > 0 && x < .005 ? "pod 1 %" : pct(x, false);
+  const part = (title, note, rows) => h("div", {}, h("h3", {}, tip(title, note)), h("ul", {}, rows.map(g => h("li", { class: g.nazev === "Široké fondy" ? "fondy" : null }, h("div", {}, h("span", {}, g.nazev), h("strong", {}, share(g.podil))),
+    h("i", { "aria-hidden": "true" }, h("b", { style: `width:${Math.min(100, g.podil * 100)}%` }), g.svet != null ? h("s", { style: `left:${g.svet * 100}%` }) : null), h("span", { class: "cap" }, who(g) + (g.svet != null ? ` · svět ${share(g.svet)}` : ""))))));
+  (async () => {
+    let d; try { d = await api("rozlozeni"); } catch (e) { return put(box, head("Na čem tvoje peníze stojí"), h("p", { class: "mute" }, e.message)); }
+    const m = d.hlavni;
+    put(box, head("Na čem tvoje peníze stojí", m ? `Nejvíc jich máš v oboru ${m.nazev.toLowerCase()}: ${share(m.podil)}.` + (m.svet != null ? ` Světový fond tam má ${share(m.svet)}.` : "") : null),
+      h("div", { class: "rozlozeni" }, part("Obory", "Když se nedaří celému oboru, padají jeho firmy většinou společně, i když jich máš víc." + (d.rozpocteno ? " Peníze v širokých fondech jsou rozpočítané podle složení světového fondu ACWI." : ""), d.obory),
+        part("Země", "Kde má firma sídlo, ne kde se její akcie prodávají. Spojené státy tvoří i ve světových fondech většinu, takže vysoké číslo samo o sobě není chyba.", d.zeme),
+        part("Měny", "Měna, ve které firma vede účty. Na ní záleží víc než na tom, za co akcii koupíš: americká firma koupená za eura se dál hýbe s dolarem. Je to přibližné, velké firmy prodávají po celém světě.", d.meny)),
+      h("p", { class: "mute small" }, "Podíly ze všech peněz v akciích" + (d.fondy ? " i širokých fondech." : ".") + (d.obory.some(g => g.svet != null) ? " Čárka u oborů ukazuje světový fond." : "") + (d.chybi.length ? ` Hodnotu teď neznám u: ${d.chybi.join(", ")}.` : "")));
+  })();
+  return box;
+}
 
 // Co se u firem stalo. Načítá se až po zobrazení stránky, protože se ptá na každou firmu zvlášť.
 function changesView() {

@@ -8,7 +8,7 @@
 |---|---|
 | Firmy | Kdo z 54 sledovaných firem dnes obstál. Hledat jde libovolnou firmu, kterou vede Yahoo Finance, i z pražské burzy |
 | Trendy | Deset témat proti světovému trhu |
-| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem, upozornění a co je u tvých firem nového. Nákupy načte z XTB a Trading 212 |
+| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem, upozornění, co je u tvých firem nového a rozložení peněz podle oborů, zemí a měn. Nákupy načte z XTB a Trading 212 |
 | Plán | Šance dojít k cíli s obyčejným světovým fondem |
 | Jak se mi daří | Všechny uložené závěry a jak dopadly |
 
@@ -46,6 +46,7 @@ Každá rešerše je placená, orientační cena se ukáže pod výsledkem. AI d
 | Kurzy ke koruně | Yahoo Finance | 6 hodin |
 | Zprávy | Google News, posledních 30 dní | 30 minut |
 | Výsledky, jejich termíny a dividendy | Yahoo Finance | 6 hodin |
+| Obory ve světovém fondu | Yahoo Finance (ACWI) | 1 den |
 | Úřední oznámení amerických firem | [SEC](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | 6 hodin |
 
 Témata a firmy upravíš v `themes.py`. Účty, akcie, rešerše a uložené závěry jsou ve složce `data/`.
