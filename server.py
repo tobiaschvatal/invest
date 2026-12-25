@@ -9,6 +9,7 @@ import secrets
 import threading
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -29,6 +30,7 @@ import scoring as sc
 import sources
 import srovnani
 import storage
+import zmeny
 from themes import BENCHMARK, THEMES, all_tickers, firm_name, link_of, themes_of
 
 DEMO = os.environ.get("AKCIE_DEMO") == "1"
@@ -533,6 +535,38 @@ def get_mine(user: User):
     order = {"mam": 0, "sleduji": 1, "prodano": 2}
     view["zaznamy"].sort(key=lambda r: (order[r["typ"]], -len(r["upozorneni"]), -(r["hodnota"] or 0)))
     return clean(view)
+
+
+class SeenIn(BaseModel):
+    ticker: str = Field(max_length=15)
+    klice: list[Annotated[str, Field(max_length=80)]] = Field(max_length=50)
+
+
+@app.get("/api/zmeny")
+def changes(user: User):
+    entries = storage.journal(user["id"])
+    active = sorted({e["ticker"] for e in entries if e["typ"] != "prodano"})
+    if not active:
+        return {"firmy": [], "prijde": [], "bez_dat": [], "celkem": 0}
+    series, _ = czk_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
+
+    def one(t):
+        try:
+            return cache.get(("udalosti", t), 21600, lambda: feed.events(t))[0]
+        except sources.SourceError:
+            return None
+
+    with ThreadPoolExecutor(5) as pool:
+        found = {t: d for t, d in zip(active, pool.map(one, active)) if d}
+    return clean(zmeny.build(entries, found, series, storage.seen(user["id"])))
+
+
+@app.post("/api/zmeny/videno")
+def changes_seen(body: SeenIn, user: User):
+    if body.ticker not in {e["ticker"] for e in storage.journal(user["id"])}:
+        raise HTTPException(404, "Takovou firmu u sebe nemáš.")
+    storage.mark_seen(user["id"], body.ticker, body.klice)
+    return {"ok": True}
 
 
 @app.post("/api/moje")

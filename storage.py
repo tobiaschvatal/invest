@@ -105,6 +105,17 @@ def save_import(user: str, value: dict, new_journal) -> int:
     return added
 
 
+def seen(user: str) -> dict[str, list[str]]:
+    return read(_own(user, "videno.json"), {})
+
+
+def mark_seen(user: str, ticker: str, keys: list[str]) -> None:
+    """Co už člověk prošel, se znovu neukazuje. Starší klíče se zahodí, dávno vypadly z období, které se zobrazuje."""
+    with lock:
+        old = seen(user)
+        write(_own(user, "videno.json"), {**old, ticker: [*dict.fromkeys([*old.get(ticker, []), *keys])][-100:]})
+
+
 def settings(user: str) -> dict:
     return {"fondy": 0.0, **read(_own(user, "nastaveni.json"), {})}
 

@@ -107,6 +107,47 @@ def listing(tickers: list[str], start: str) -> dict[str, dict]:
         return {t: v for t, v in zip(tickers, pool.map(lambda t: _listing(t, start), tickers)) if v}
 
 
+def _filings(yahoo: list[dict]) -> list[dict]:
+    """Úřední oznámení amerických firem. Yahoo zná jen druh, o co v nich jde, doplní americký úřad SEC."""
+    plain_list = [{"id": f"{f['date']}:{f.get('type')}", "datum": f"{f['date']:%Y-%m-%d}", "typ": f.get("type") or "", "body": [], "url": next(iter((f.get("exhibits") or {}).values()), None)}
+                  for f in yahoo if f.get("date")]
+    cik = next((m[1] for f in plain_list if (m := re.search(r"/sec-filings/(\d{10})/", f["url"] or ""))), None)
+    if not cik:
+        return plain_list
+    try:
+        r = requests.get(f"https://data.sec.gov/submissions/CIK{cik}.json", headers=HEADERS, timeout=15)
+        r.raise_for_status()
+        x = r.json()["filings"]["recent"]
+        return [{"id": a, "datum": d, "typ": t, "body": i.split(","), "url": f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{a.replace('-', '')}/{doc}"}
+                for a, d, t, i, doc in list(zip(x["accessionNumber"], x["filingDate"], x["form"], x["items"], x["primaryDocument"]))[:120]]
+    except (requests.RequestException, ValueError, KeyError, AttributeError):
+        return plain_list
+
+
+def events(ticker: str) -> dict:
+    """Čtvrtletní výsledky, jejich další termín, dividendy a oznámení. Co zdroj neví, zůstane prázdné."""
+    import yfinance as yf
+
+    t = yf.Ticker(ticker)
+
+    def part(fn, empty):
+        try:
+            return fn(), True
+        except Exception:  # yfinance vyhazuje mnoho různých typů
+            return empty, False
+
+    calendar, ok1 = part(lambda: t.calendar or {}, {})
+    quarters, ok2 = part(lambda: t.quarterly_income_stmt, pd.DataFrame())
+    paid, ok3 = part(lambda: [(f"{d:%Y-%m-%d}", float(v)) for d, v in t.dividends.tail(30).items()], [])
+    filings, _ = part(lambda: _filings(t.sec_filings or []), [])
+    if not (ok1 or ok2 or ok3):
+        raise SourceError("Yahoo Finance neodpovídá.")
+    value = lambda labels, c: next((float(quarters.loc[x, c]) for x in labels if x in quarters.index and pd.notna(quarters.loc[x, c])), None)
+    when = [d for d in calendar.get("Earnings Date") or [] if d >= date.today()]
+    return {"vysledky_kdy": min(when).isoformat() if when else None, "odhad": len(when) > 1 or bool(calendar.get("Is Earnings Date Estimate")), "dividendy": paid, "oznameni": filings,
+            "ctvrtleti": [{"do": f"{c:%Y-%m-%d}", "trzby": value(STATEMENTS["income_stmt"]["trzby"], c), "zisk": value(STATEMENTS["income_stmt"]["zisk"], c)} for c in quarters.columns]}
+
+
 def by_isin(isin: str) -> list[str]:
     import yfinance as yf
 

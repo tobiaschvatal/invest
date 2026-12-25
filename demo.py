@@ -67,3 +67,11 @@ def listing(tickers, start):
 
 def by_isin(isin):
     return []
+
+
+def events(ticker):
+    today, r = date.today(), _rng(ticker + "e")
+    ago = lambda n: (today - pd.Timedelta(days=n)).isoformat()
+    return {"vysledky_kdy": (today + pd.Timedelta(days=int(r.integers(3, 80)))).isoformat(), "odhad": bool(r.random() < 0.5),
+            "ctvrtleti": [{"do": ago(60 + 91 * i), "trzby": float(r.uniform(80, 120)), "zisk": float(r.uniform(-5, 20))} for i in range(6)],
+            "dividendy": [], "oznameni": [{"id": "ukazka", "datum": ago(5), "typ": "8-K", "body": ["5.02"], "url": None}]}

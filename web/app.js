@@ -385,6 +385,7 @@ const pages = {
     return [hero(h("p", { class: "mute velke" }, own.length ? "Tvoje akcie teď mají hodnotu" : "Tvoje akcie"), h("h1", {}, own.length ? kc(t.akcie) : "Zatím nic nemáš"), lead ? h("p", { class: "velke", style: "margin-top:20px" }, `Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:20px 0 28px" }, "Najdi firmu a dole na její stránce zvol „Koupeno, hlídej mi to“."), own.length ? null : [finder("Kterou akcii máš?"), h("p", { class: "zkus" }, "Máš je v XTB nebo na Trading 212?", h("a", { href: "#/import" }, "Načti je najednou"))],
         own.length ? h("div", { class: "trojice" }, h("div", {}, h("strong", {}, t.spatny_rok == null ? "Neznámé" : kc(t.spatny_rok * t.celkem)), h("span", { class: "cap" }, "ztráta ve špatném roce, zhruba jednom z deseti")), h("div", {}, h("strong", {}, t.firem === 1 ? "1 firma" : t.firem < 5 ? `${t.firem} firmy` : `${t.firem} firem`), h("span", { class: "cap" }, t.tema ? `${pct(t.tema_podil, false)} v jednom tématu: ${t.tema}` : "bez velké sázky na jedno téma")), h("div", {}, h("strong", {}, pct(t.fondy / t.celkem || 0, false)), h("span", { class: "cap" }, "tvých peněz je v širokých fondech"))) : null),
       sheet(alerts.length ? h("section", {}, head("Projdi si"), h("ul", { class: "pozor" }, alerts.map(([z, u]) => h("li", {}, h("a", { href: "#/firma/" + z.ticker }, z.nazev), h("span", {}, u.text))))) : own.length ? h("section", {}, head("Nic nehoří", "Žádná z tvých podmínek se nenaplnila. Nedělat nic bývá správně.")) : null,
+        own.length || watch.length ? changesView() : null,
         own.length ? h("section", {}, head("Co máš", null, go("#/import", "Načíst od brokera", true)), byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? "neznámé" : kc(z.hodnota), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "od nákupu"), cell(pct(z.trh), "světový fond"), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
           h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, "Prodáno dnes"), del(z), z.bez_dane_od ? h("span", { class: "mute" }, `Bez daně od ${den(z.bez_dane_od)}`) : null))))) : null,
         watch.length ? h("section", {}, head("Co sleduješ"), watch.map(z => h("div", { class: "mam" }, name(z), cell(z.zaver_ted || "neznámé", "dnešní závěr"), cell(pct(z.zisk), "od uložení"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, "Než koupíš"), del(z))))) : null,
@@ -504,6 +505,34 @@ const pages = {
   },
 };
 pages.denik = pages.moje;
+
+// Co se u firem stalo. Načítá se až po zobrazení stránky, protože se ptá na každou firmu zvlášť.
+function changesView() {
+  const box = h("section", { "aria-live": "polite" }, head("Co je nového", h("span", { class: "nacita" }, "Procházím tvoje firmy…")));
+  const firm = (f, gone) => {
+    const el = h("div", { class: "novinka" }), msg = h("p", { class: "chyba", role: "alert" }), why = h("div", {});
+    const done = h("button", { class: "btn line", onclick: async () => { done.disabled = true; try { await post("zmeny/videno", { ticker: f.ticker, klice: f.zpravy.flatMap(z => z.klice) }); const next = el.nextElementSibling || el.previousElementSibling; el.remove(); next?.querySelector("a")?.focus({ preventScroll: true }); gone(); } catch (e) { done.disabled = false; msg.textContent = e.message; } } }, f.mam && f.duvod ? "Důvod pořád platí" : "Vím o tom");
+    const reason = () => {
+      if (!f.mam) return put(why, null);
+      if (f.duvod) return put(why, h("p", { class: "duvod" }, h("span", { class: "cap" }, "Tvůj důvod ke koupi"), `„${f.duvod}“`));
+      const text = h("textarea", { maxlength: 1000, "aria-label": "Proč máš " + f.nazev, placeholder: "Proč tuhle firmu máš?" });
+      put(why, h("details", {}, h("summary", {}, "Dopiš si, proč ji máš"), h("form", { onsubmit: async e => { e.preventDefault(); if (!text.value.trim()) return; try { await api("moje/" + f.zaznam, { method: "PATCH", body: JSON.stringify({ duvod: text.value.trim() }) }); f.duvod = text.value.trim(); done.textContent = "Důvod pořád platí"; reason(); } catch (x) { msg.textContent = x.message; } } }, text, h("button", { class: "btn" }, "Uložit důvod"))));
+    };
+    reason();
+    el.append(h("div", {}, h("h3", {}, h("a", { href: "#/firma/" + f.ticker }, f.nazev)), h("span", { class: "cap" }, f.mam ? "Máš" : "Sleduješ"), why),
+      h("div", {}, h("ul", {}, f.zpravy.map(z => h("li", { class: z.druh === "pozor" ? "dulezite" : null }, h("p", {}, z.text), z.datum || z.url ? h("span", { class: "cap" }, den(z.datum), z.url && safe(z.url) ? [" · ", h("a", { href: z.url, target: "_blank", rel: "noopener noreferrer" }, "původní zpráva")] : null) : null))), msg, done));
+    return el;
+  };
+  (async () => {
+    let d; try { d = await api("zmeny"); } catch (e) { return put(box, head("Co je nového"), h("p", { class: "mute" }, e.message)); }
+    const list = h("div", {}), top = h("div", {});
+    const title = () => put(top, list.children.length ? head("Co je nového", "Za poslední týdny. Změnilo něco z toho tvůj důvod ke koupi?") : head("Nic nového", d.bez_dat.length === d.celkem ? "O tvých firmách se mi teď nepodařilo nic zjistit." : "Od poslední návštěvy se u tvých firem nic důležitého nestalo."));
+    list.append(...d.firmy.map(f => firm(f, title))); title();
+    put(box, top, list, d.prijde.length ? h("div", { class: "prijde" }, h("h3", {}, "Kdy přijdou výsledky"), h("ul", {}, d.prijde.map(p => h("li", {}, h("strong", {}, (p.odhad ? "kolem " : "") + den(p.datum)), h("a", { href: "#/firma/" + p.ticker }, p.nazev)))), h("p", { class: "mute small" }, "Kolem výsledků cena skáče víc než jindy. Pro dlouhé držení to důvod k obchodu není.")) : null,
+      h("p", { class: "mute small", style: "margin-top:22px" }, tip("Co hlídám", "Čtvrtletní výsledky proti loňsku, změny dividendy, neobvyklé pohyby ceny a u firem z americké burzy i úřední oznámení, třeba výměnu vedení, změnu auditora nebo zpoždění účetní zprávy. U českých a evropských firem oznámení nevidím, mrkni proto i do zpráv na stránce firmy."), d.bez_dat.length ? `. Teď se nepodařilo zjistit nic o: ${d.bez_dat.join(", ")}.` : "."));
+  })();
+  return box;
+}
 
 // Kontrola před nákupem: nejdřív možná ztráta, pak podíl, důvod a vlastní hranice.
 function beforeBuy(d) {

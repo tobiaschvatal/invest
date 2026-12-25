@@ -8,7 +8,7 @@
 |---|---|
 | Firmy | Kdo z 54 sledovaných firem dnes obstál. Hledat jde libovolnou firmu, kterou vede Yahoo Finance, i z pražské burzy |
 | Trendy | Deset témat proti světovému trhu |
-| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem a upozornění. Nákupy načte z XTB a Trading 212 |
+| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem, upozornění a co je u tvých firem nového. Nákupy načte z XTB a Trading 212 |
 | Plán | Šance dojít k cíli s obyčejným světovým fondem |
 | Jak se mi daří | Všechny uložené závěry a jak dopadly |
 
@@ -45,10 +45,12 @@ Každá rešerše je placená, orientační cena se ukáže pod výsledkem. AI d
 | Zájem lidí | Wikipedie; když neodpovídá, objem obchodů | denně |
 | Kurzy ke koruně | Yahoo Finance | 6 hodin |
 | Zprávy | Google News, posledních 30 dní | 30 minut |
+| Výsledky, jejich termíny a dividendy | Yahoo Finance | 6 hodin |
+| Úřední oznámení amerických firem | [SEC](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | 6 hodin |
 
 Témata a firmy upravíš v `themes.py`. Účty, akcie, rešerše a uložené závěry jsou ve složce `data/`.
 
 ## Omezení
-Vzorce jsou ze zveřejněných studií (stránka „Jak to počítám“), hranice a váhy známek jsou ale vlastní a jejich výnos nebyl ověřen. Závěry se ukládají jednou týdně, jen když aplikaci otevřeš. Vzorek pro ocenění obnovíš příkazem `python srovnani.py`. Zařazení firem k tématům je ruční. Nejde o investiční poradenství.
+Vzorce jsou ze zveřejněných studií (stránka „Jak to počítám“), hranice a váhy známek jsou ale vlastní a jejich výnos nebyl ověřen. Závěry se ukládají jednou týdně, jen když aplikaci otevřeš. Vzorek pro ocenění obnovíš příkazem `python srovnani.py`. Zařazení firem k tématům je ruční. Úřední oznámení (změna vedení, auditora, opožděná zpráva) vidí jen u firem z americké burzy. Nejde o investiční poradenství.
 
 Testy: `pip install pytest httpx httpx2 && python -m pytest`
