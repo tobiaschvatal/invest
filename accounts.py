@@ -11,6 +11,7 @@ import storage
 
 MONTH = 30 * 86400
 keys: dict[str, str] = {}  # API klíče uživatelů, jen v paměti
+t212: dict[str, tuple[str, str]] = {}  # totéž pro Trading 212
 _failures: dict[str, list[float]] = {}
 
 

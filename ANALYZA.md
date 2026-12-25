@@ -38,7 +38,10 @@ Hledání je hned nahoře a funguje bez registrace. Účet je potřeba až ve ch
 Sociální síť, kopírování obchodů, denní signály, jediná „férová cena“, daňové přiznání a obrázky závěrů ke sdílení. Veřejná doporučení mají totiž [zákonné náležitosti](https://www.cnb.cz/cs/dohled-financni-trh/ochrana-spotrebitele/upozorneni/Upozorneni-Ceske-narodni-banky-pro-influencery-v-oblasti-financi). Před zveřejněním nebo propagací je potřeba právník.
 
 ### Co dál by dávalo smysl
-Import nákupů z XTB a Trading 212, české fondy a DIP, měsíční e-mail „co se změnilo u tvých firem“.
+Přehled „co se změnilo u tvých firem“ (výsledky, důležitá oznámení, zhoršená známka) s připomenutím důvodu nákupu, rozložení peněz podle oborů a měn, české fondy a DIP.
+
+### Co ukázal trh s aplikacemi (Acquire.com a TrustMRR, 25. 12. 2026)
+Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Kompas nepřebírá, protože časté obchodování výsledky zhoršuje. Převzít se vyplatí přehled změn u vlastněných firem a rozložení peněz.
 
 ## 1. Co má aplikace umět
 

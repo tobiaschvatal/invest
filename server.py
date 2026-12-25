@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import threading
 import time
 import webbrowser
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import accounts
+import importy
 import portfolio
 import quality
 import research
@@ -365,7 +367,7 @@ class KeyIn(BaseModel):
 
 
 def account_view(user: dict | None) -> dict:
-    return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys)}
+    return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys), "trading212": bool(user and user["id"] in accounts.t212)}
 
 
 def signed(user: dict) -> JSONResponse:
@@ -486,6 +488,21 @@ def current_verdict(ticker: str, horizon: str, theme: str | None) -> str | None:
         return None
 
 
+def warm_prices(tickers: list[str]) -> None:
+    """Ceny více firem mimo výběr stáhne jedním dotazem místo jednoho na každou."""
+    known = set(all_tickers()) | {t for t in tickers if (old := cache.data.get(("cena", t))) and time.time() - old[1] < 1800}
+    if len(missing := [t for t in tickers if t not in known]) < 2:
+        return
+    try:
+        px, vol = feed.prices([*missing, BENCHMARK])
+    except sources.SourceError:
+        return
+    for t in missing:
+        if t in px and BENCHMARK in px:
+            both = [t, BENCHMARK]
+            cache.get(("cena", t), 1800, lambda: (px[both], vol[both]))
+
+
 def my_view(user: dict) -> dict:
     entries, funds = storage.journal(user["id"]), storage.settings(user["id"])["fondy"]
     if not entries:
@@ -494,10 +511,19 @@ def my_view(user: dict) -> dict:
     series, world = czk_series(tickers, min(e["datum"] for e in entries))
     view = portfolio.build(entries, series, world, funds, {}, {t: THEMES[th]["nazev"] if (th := main_theme(t)) else None for t in tickers})
     # Závěr se porovnává na stejnou dobu, na jakou byl uložen.
+    warm_prices(sorted({r["ticker"] for r in view["zaznamy"] if r["typ"] != "prodano"}))
+    verdicts, new = {}, {}
     for r in view["zaznamy"]:
         if r["typ"] != "prodano":
-            r["zaver_ted"] = current_verdict(r["ticker"], r["horizont"], r.get("tema"))
+            k = (r["ticker"], r["horizont"], r.get("tema"))
+            if k not in verdicts:
+                verdicts[k] = current_verdict(*k)
+            r["zaver_ted"] = verdicts[k]
+            if not r["zaver"] and r["zaver_ted"]:
+                r |= new.setdefault(r["id"], {"zaver": r["zaver_ted"], "verze": sc.VERSION})
             r["upozorneni"] = portfolio.watch(r, r["zisk"], r["zaver_ted"], r["podil"], date.today())
+    if new:
+        storage.first_verdicts(user["id"], new)
     return view
 
 
@@ -551,6 +577,130 @@ def change_mine(entry_id: str, body: EntryChange, user: User):
 def del_mine(entry_id: str, user: User):
     storage.delete_entry(user["id"], entry_id)
     return {"ok": True}
+
+
+# --- nákupy od brokera ----------------------------------------------------
+
+pending: dict[str, dict] = {}  # rozpracované náhledy, jeden na účet, jen v paměti
+
+
+class T212In(BaseModel):
+    klic: str = Field("", max_length=300)
+    tajne: str = Field("", max_length=300)
+
+
+class FixIn(BaseModel):
+    nahled: str = Field(max_length=40)
+    klic: str = Field(max_length=100)
+    ticker: str = Field(max_length=15)
+
+
+class SaveIn(BaseModel):
+    nahled: str = Field(max_length=40)
+    vynechat: list[str] = Field(max_length=5000)
+    fondy: bool = False
+
+
+@app.exception_handler(importy.ImportFailed)
+def import_failed(_, e):
+    return JSONResponse({"detail": str(e)}, 400)
+
+
+def import_preview(user: dict) -> dict:
+    p = pending[user["id"]]
+    b = p["broker"]
+    p["firmy"] = importy.plan(p["operace"], b["tickery"], feed, check=not DEMO)
+    known = {(e["zdroj"]["nakup"]) for e in storage.journal(user["id"]) if e.get("zdroj")}
+    journal, gone = storage.journal(user["id"]), {d[0] for d in b["smazane"]}
+    rows, funds = [], []
+    for f in p["firmy"]:
+        held = [x for x in f["casti"] if not x["prodej"]]
+        if f["druh"] == "fond":
+            if held:
+                funds.append({"nazev": f["nazev"], "hodnota": f["hodnota"]})
+            continue
+        ids = {x["nakup"] for x in f["casti"]}
+        rows.append({k: f[k] for k in ("klic", "symbol", "nazev", "ticker", "nakupu", "prodeju", "chybi_nakup", "nesedi")}
+                    | {"vlozeno": sum(x["castka"] for x in held), "prodano": not held, "novych": len(ids - known - gone), "vynechat": f["klic"] in b["vynechane"],
+                       "zapsane": bool(f["ticker"]) and any(importy.twin(x, f["ticker"], journal) for x in f["casti"])})
+    return clean({"nahled": p["id"], "broker": p["zdroj"], "nove": p["nove"], "preskoceno": p["preskoceno"], "firmy": rows, "fondy": funds,
+                  "fondy_celkem": sum(f["hodnota"] or 0 for f in funds), "fondy_ted": storage.settings(user["id"])["fondy"]})
+
+
+def start_import(user: dict, broker: str, found: list[dict], skipped: int) -> dict:
+    b = storage.broker(user["id"])
+    ops = importy.merge(b["operace"], found)
+    pending[user["id"]] = {"id": secrets.token_hex(12), "zdroj": broker, "broker": b, "operace": ops, "nove": len(ops) - len(b["operace"]), "preskoceno": skipped}
+    return import_preview(user)
+
+
+def current_import(user: dict, token: str) -> dict:
+    p = pending.get(user["id"])
+    if not p or p["id"] != token:
+        raise HTTPException(409, "Náhled už neplatí. Nahraj soubor znovu.")
+    return p
+
+
+async def small_body(request: Request) -> bytes:
+    data = bytearray()
+    async for part in request.stream():
+        data += part
+        if len(data) > importy.MAX_FILE:
+            raise HTTPException(413, "Soubor je moc velký. Výpis od brokera mívá nejvýš pár megabajtů.")
+    return bytes(data)
+
+
+@app.post("/api/import/soubor")
+def import_file(user: User, raw: Annotated[bytes, Depends(small_body)], jmeno: str = "", mena: str | None = None):
+    if mena and mena not in ("CZK", "EUR", "USD", "PLN"):
+        raise HTTPException(400, "Takovou měnu účtu neznám.")
+    try:
+        return start_import(user, *importy.read(raw, jmeno[:200], mena))
+    except importy.NeedCurrency:
+        return {"chybi_mena": True}
+
+
+@app.post("/api/import/trading212")
+def import_t212(body: T212In, user: User):
+    """Klíč zůstává jen v paměti, stejně jako u Clauda."""
+    pair = (body.klic.strip(), body.tajne.strip()) if body.klic.strip() else accounts.t212.get(user["id"])
+    if not pair or not all(pair):
+        raise HTTPException(400, "Vlož klíč i jeho tajnou část.")
+    if not all(x.isascii() and x.isprintable() for x in pair):
+        raise HTTPException(400, "Klíč obsahuje znaky, které do něj nepatří. Zkopíruj ho znovu.")
+    found, skipped = importy.trading212(*pair)
+    accounts.t212[user["id"]] = pair
+    if not found:
+        raise HTTPException(400, "Na účtu Trading 212 není žádný uskutečněný nákup.")
+    return start_import(user, importy.T212, found, skipped)
+
+
+@app.delete("/api/import/trading212")
+def forget_t212(user: User):
+    accounts.t212.pop(user["id"], None)
+    return {"ok": True}
+
+
+@app.post("/api/import/oprava")
+def import_fix(body: FixIn, user: User):
+    p, t = current_import(user, body.nahled), body.ticker.upper()
+    if not TICKER.match(t) or body.klic not in {f["klic"] for f in p["firmy"]}:
+        raise HTTPException(400, "Takovou firmu neznám.")
+    p["broker"]["tickery"][body.klic] = t
+    return import_preview(user)
+
+
+@app.post("/api/import/ulozit")
+def import_save(body: SaveIn, user: User):
+    p = current_import(user, body.nahled)
+    skip = set(body.vynechat)
+    firms = [f for f in p["firmy"] if f["druh"] == "firma" and f["klic"] not in skip]
+    added = storage.save_import(user["id"], {**p["broker"], "operace": p["operace"], "vynechane": sorted(skip)}, lambda j, gone: importy.write_down(j, firms, gone, main_theme))
+    if body.fondy:
+        total = sum(f["hodnota"] or 0 for f in p["firmy"] if f["druh"] == "fond")
+        storage.save_settings(user["id"], {"fondy": round(total)})
+    pending.pop(user["id"], None)
+    return {"pridano": added}
 
 
 @app.post("/api/nastaveni")

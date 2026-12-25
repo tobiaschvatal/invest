@@ -75,9 +75,34 @@ def update_entry(user: str, entry_id: str, changes: dict) -> bool:
     return bool(found)
 
 
+def first_verdicts(user: str, found: dict[str, dict]) -> None:
+    """Nákup od brokera dostane závěr při prvním zobrazení, aby se pak dalo hlídat zhoršení."""
+    with lock:
+        write(_own(user, "denik.json"), [{**e, **found[e["id"]]} if e["id"] in found and not e["zaver"] else e for e in journal(user)])
+
+
 def delete_entry(user: str, entry_id: str) -> None:
     with lock:
-        write(_own(user, "denik.json"), [e for e in journal(user) if e["id"] != entry_id])
+        rows = journal(user)
+        gone = [[e["zdroj"]["nakup"], e["zdroj"]["prodej"]] for e in rows if e["id"] == entry_id and e.get("zdroj")]
+        if gone:  # další načtení od brokera smazaný nákup nesmí vrátit
+            b = broker(user)
+            write(_own(user, "broker.json"), {**b, "smazane": b["smazane"] + gone})
+        write(_own(user, "denik.json"), [e for e in rows if e["id"] != entry_id])
+
+
+def broker(user: str) -> dict:
+    """Operace načtené od brokera a to, co k nim člověk sám určil."""
+    return {"operace": [], "tickery": {}, "vynechane": [], "smazane": [], **read(_own(user, "broker.json"), {})}
+
+
+def save_import(user: str, value: dict, new_journal) -> int:
+    """Uloží operace i deník naráz. new_journal dostane aktuální deník, aby se nepřepsala změna z jiného okna."""
+    with lock:
+        rows, added = new_journal(journal(user), broker(user)["smazane"])
+        write(_own(user, "broker.json"), {**value, "smazane": broker(user)["smazane"]})
+        write(_own(user, "denik.json"), rows)
+    return added
 
 
 def settings(user: str) -> dict:

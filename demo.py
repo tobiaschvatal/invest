@@ -58,3 +58,12 @@ def news(query):
 
 def search(query):
     return {"firmy": [{"ticker": query.upper()[:10], "nazev": f"Ukázková firma {query}", "burza": "Simulace"}], "fond": False}
+
+
+def listing(tickers, start):
+    px = history(tickers, start)
+    return {t: {"ceny": px[t], "splity": pd.Series(dtype=float), "mena": "USD", "druh": "ETF" if t == "VWRA.L" else "EQUITY", "nazev": ""} for t in tickers}
+
+
+def by_isin(isin):
+    return []

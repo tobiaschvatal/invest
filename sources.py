@@ -71,14 +71,49 @@ def history(tickers: list[str], start: str) -> pd.DataFrame:
     if raw is None or raw.empty or "Close" not in raw:
         raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
     out = clean_prices(raw["Close"])
-    # Některé kurzy ke koruně Yahoo nevede (třeba hongkongský dolar), dopočítají se přes americký.
-    missing = [t for t in tickers if t.endswith("CZK=X") and t not in out]
+    # Některé kurzy ke koruně Yahoo nevede vůbec nebo jen krátce (hongkongský a kanadský dolar), dopočítají se přes americký.
+    late = pd.Timestamp(start) + pd.Timedelta(days=15)
+    missing = [t for t in tickers if t.endswith("CZK=X") and t != "USDCZK=X" and (t not in out or out[t].first_valid_index() > late)]
     if missing and "USDCZK=X" in out:
         usd = yf.download([t[:3] + "=X" for t in missing], start=start, progress=False)["Close"]
         for t in missing:
             if t[:3] + "=X" in usd:
-                out[t] = out["USDCZK=X"] / usd[t[:3] + "=X"].reindex(out.index).ffill()
+                rate = out["USDCZK=X"] / usd[t[:3] + "=X"].reindex(out.index).ffill()
+                out[t] = out[t].combine_first(rate) if t in out else rate
     return out
+
+
+def _listing(ticker: str, start: str) -> dict | None:
+    import yfinance as yf
+
+    try:
+        t = yf.Ticker(ticker)
+        h = t.history(start=start, auto_adjust=True)
+        meta = t.history_metadata or {}
+    except Exception:  # yfinance vyhazuje mnoho různých typů
+        return None
+    if h is None or h.empty or not meta.get("currency"):
+        return None
+    h.index = pd.DatetimeIndex(h.index).tz_localize(None).normalize()
+    name = CZECH.get(ticker) or " ".join((meta.get("longName") or meta.get("shortName") or "").split())
+    return {"ceny": h["Close"].dropna(), "splity": h["Stock Splits"][h["Stock Splits"] > 0], "mena": meta["currency"], "druh": meta.get("instrumentType"), "nazev": name}
+
+
+def listing(tickers: list[str], start: str) -> dict[str, dict]:
+    """Ceny, rozdělení akcií, měna a druh titulu. Co na burze není, ve výsledku chybí."""
+    if not tickers:
+        return {}
+    with ThreadPoolExecutor(6) as pool:
+        return {t: v for t, v in zip(tickers, pool.map(lambda t: _listing(t, start), tickers)) if v}
+
+
+def by_isin(isin: str) -> list[str]:
+    import yfinance as yf
+
+    try:
+        return [q["symbol"] for q in yf.Search(isin, max_results=5, news_count=0).quotes if q.get("symbol") and q.get("quoteType") in ("EQUITY", "ETF")]
+    except Exception:
+        return []
 
 
 def _info(ticker: str) -> dict:

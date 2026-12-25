@@ -8,7 +8,7 @@
 |---|---|
 | Firmy | Kdo z 54 sledovaných firem dnes obstál. Hledat jde libovolnou firmu, kterou vede Yahoo Finance, i z pražské burzy |
 | Trendy | Deset témat proti světovému trhu |
-| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem a upozornění |
+| Moje | Hodnota tvých akcií v korunách, srovnání se světovým fondem a upozornění. Nákupy načte z XTB a Trading 212 |
 | Plán | Šance dojít k cíli s obyčejným světovým fondem |
 | Jak se mi daří | Všechny uložené závěry a jak dopadly |
 
@@ -24,6 +24,14 @@ Bez internetu si ji prohlédneš se simulovanými daty: nastav proměnnou `AKCIE
 
 ## Účty
 Prohlížet jde bez účtu. Tvoje akcie a AI rešerše potřebují účet, který si založíš přímo v aplikaci. Účty zůstávají v tomto počítači a každý má vlastní akcie, rešerše i Clauda. Zapomenuté heslo obnovit nejde. Data ve složce `data/` nejsou šifrovaná, takže kdo má přístup k souborům v počítači, přečte je.
+
+## Načtení nákupů od brokera
+Na stránce Moje zvol „Načíst od brokera“. Před uložením všechno uvidíš a můžeš opravit. Opakované nahrání nic nezdvojí.
+
+- **XTB:** nahraj výpis (Historie účtu, Peněžní operace, Export) za celé období. Umí starý i nový Excel, CSV a ZIP. Přímé napojení XTB v březnu 2025 [zrušilo](https://www.xtb.com/int/help-center/our-platforms-6-4/does-xtb-offer-investment-automation-tools-4).
+- **Trading 212:** vlož API klíč s oprávněním jen číst historii, nebo nahraj výpis v CSV. Klíč se drží jen v paměti, po vypnutí aplikace ho vložíš znovu.
+
+Částky se přepočítají na koruny kurzem dne nákupu. Prodej ubírá z nejstarších nákupů. Fondy se jako firmy nehodnotí, jejich dnešní hodnotu jde zapsat do širokých fondů. Páka (CFD) se přeskočí.
 
 ## AI rešerše
 Každý účet si připojí vlastního Clauda API klíčem z [platform.claude.com](https://platform.claude.com). Předplatné Claude použít nejde, Anthropic to cizím aplikacím nedovoluje. Klíč se drží jen v paměti, po vypnutí aplikace ho vložíš znovu. Klíče nastavené v počítači aplikace nepoužívá.

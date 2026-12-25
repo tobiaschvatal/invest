@@ -26,7 +26,7 @@ const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
 
 async function api(path, opt = {}) {
   let r;
-  try { r = await fetch("/api/" + path, { ...opt, headers: { "Content-Type": "application/json", "X-Kompas": "1" } }); }
+  try { r = await fetch("/api/" + path, { ...opt, headers: { "Content-Type": opt.body instanceof Blob ? "application/octet-stream" : "application/json", "X-Kompas": "1" } }); }
   catch { throw new Error("Aplikace neběží. Spusť ji znovu a obnov stránku."); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(typeof data.detail === "string" ? data.detail : "Něco se nepovedlo. Zkus to znovu."), { status: r.status });
@@ -187,12 +187,12 @@ const newsView = d => h("section", {}, h("div", { class: "nad" }, h("h2", {}, "P
 
 // Hledání firmy s našeptávačem. Jde ovládat myší i šipkami.
 let searches = 0;
-function finder(placeholder) {
+function finder(placeholder, choose) {
   const id = "naseptavac" + ++searches, list = h("ul", { class: "navrhy", id, role: "listbox", hidden: true });
   const inp = h("input", { placeholder, "aria-label": "Název nebo zkratka firmy", role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list", autocomplete: "off", maxlength: 60 });
   let timer, ask = 0, items = [], at = -1;
   const close = () => { list.hidden = true; items = []; at = -1; inp.setAttribute("aria-expanded", "false"); inp.removeAttribute("aria-activedescendant"); };
-  const open = t => { ask++; clearTimeout(timer); inp.value = ""; close(); inp.blur(); location.hash = "#/firma/" + encodeURIComponent(t); };
+  const open = t => { ask++; clearTimeout(timer); inp.value = ""; close(); inp.blur(); if (choose) return choose(t); location.hash = "#/firma/" + encodeURIComponent(t); };
   const say = t => { list.replaceChildren(h("li", { class: "mute" }, t)); list.hidden = false; };
   async function load() {
     const me = ++ask, q = inp.value.trim();
@@ -219,7 +219,7 @@ function finder(placeholder) {
     e.preventDefault(); clearTimeout(timer);
     const pick = items[Math.max(at, 0)] || (await load())[0];
     if (pick) open(pick.ticker);
-  } }, inp, h("button", { class: "btn" }, "Zeptat se"), list);
+  } }, inp, h("button", { class: "btn" }, choose ? "Vybrat" : "Zeptat se"), list);
 }
 
 // --- číselník: každý bod je skutečná firma, úhel je její hodnocení 0 až 100 --------
@@ -374,19 +374,76 @@ const pages = {
   async moje() {
     if (!account.jmeno) return [hero(h("h1", {}, "Hlídám, co máš"), h("p", { class: "velke mute", style: "margin:20px 0 30px" }, "Zapiš si koupené akcie. Uvidíš, jestli porážíš obyčejný světový fond, a ozvu se, když nastane chvíle rozmyslet si to."),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { if (await askLogin(true)) route(); } }, "Založit účet"), h("button", { class: "btn line", onclick: async () => { if (await askLogin()) route(); } }, "Přihlásit")))];
-    const d = await api("moje"), t = d.souhrn, own = d.zaznamy.filter(z => z.typ === "mam"), watch = d.zaznamy.filter(z => z.typ === "sleduji"), sold = d.zaznamy.filter(z => z.typ === "prodano"), alerts = d.zaznamy.flatMap(z => z.upozorneni.map(u => [z, u]));
+    const d = await api("moje"), t = d.souhrn, own = d.zaznamy.filter(z => z.typ === "mam"), watch = d.zaznamy.filter(z => z.typ === "sleduji"), sold = d.zaznamy.filter(z => z.typ === "prodano"), alerts = [...new Map(d.zaznamy.flatMap(z => z.upozorneni.map(u => [z.ticker + u.klic + (u.klic === "dan" ? "" : u.text), [z, u]])).reverse()).values()].reverse();
     const change = (z, body) => async () => { await api("moje/" + z.id, { method: "PATCH", body: JSON.stringify(body) }); route(); }, del = z => h("button", { class: "odkaz", "aria-label": "Smazat " + z.nazev, onclick: async () => { if (confirm(`Smazat záznam ${z.nazev}?`)) { await api("moje/" + z.id, { method: "DELETE" }); route(); } } }, "Smazat");
-    const cell = (v, c) => h("div", { class: "n" }, v, h("span", { class: "cap" }, c)), name = z => h("div", {}, h("a", { href: "#/firma/" + z.ticker }, h("strong", {}, z.nazev)), h("span", { class: "cap" }, `${z.typ === "sleduji" ? "Sleduješ od" : "Koupeno"} ${den(z.datum)}, závěr při zápisu „${z.zaver}“`));
+    const cell = (v, c) => h("div", { class: "n" }, v, h("span", { class: "cap" }, c)), name = z => h("div", {}, h("a", { href: "#/firma/" + z.ticker }, h("strong", {}, z.nazev)), h("span", { class: "cap" }, `${z.typ === "sleduji" ? "Sleduješ od" : "Koupeno"} ${den(z.datum)}` + (z.zdroj ? `, načteno z ${z.zdroj.broker}` : `, závěr při zápisu „${z.zaver}“`)));
+    const byFirm = list => [...list.reduce((m, z) => m.set(z.ticker, [...(m.get(z.ticker) || []), z]), new Map()).values()], total = (l, f) => l.every(z => f(z) != null) ? l.reduce((a, z) => a + f(z), 0) : null, count = n => `${n} ${n < 5 ? "nákupy" : "nákupů"}`;
+    const gains = l => { const paid = total(l, z => z.castka), now = total(l, z => z.hodnota), alt = total(l, z => z.trh == null ? null : z.castka * (1 + z.trh)); return [cell(now == null ? "neznámé" : kc(now), `vloženo ${kc(paid)}`), cell(pct(now == null ? null : now / paid - 1), l[0].typ === "prodano" ? "výsledek" : "od nákupu"), cell(pct(alt == null ? null : alt / paid - 1), "světový fond")]; };
+    const many = (l, one, side) => l.length === 1 ? one(l[0]) : h("div", { class: "mam" }, h("div", {}, h("a", { href: "#/firma/" + l[0].ticker }, h("strong", {}, l[0].nazev)), h("span", { class: "cap" }, `${count(l.length)} od ${den(l.map(z => z.datum).sort()[0])}`)), gains(l), h("details", { class: "nakupy" }, h("summary", {}, "Jednotlivé nákupy"), l.sort((a, b) => a.datum < b.datum ? -1 : 1).map(z => { const e = one(z), first = e.firstChild; first.replaceChildren(h("strong", {}, den(z.datum) + (z.prodano ? ` až ${den(z.prodano)}` : ""))); return e; })));
     const funds = h("input", { type: "number", min: 0, step: "any", value: t.fondy || "", placeholder: "0", onchange: async () => { await post("nastaveni", { fondy: Math.max(0, +funds.value || 0) }); route(); } });
     const lead = t.zisk == null ? null : t.rozdil_kc >= 0 ? `To je o ${kc(t.rozdil_kc)} víc, než kdyby stejné peníze šly ve stejné dny do světového fondu.` : `Světový fond by za stejné peníze a stejnou dobu vydělal o ${kc(-t.rozdil_kc)} víc.`;
-    return [hero(h("p", { class: "mute velke" }, own.length ? "Tvoje akcie teď mají hodnotu" : "Tvoje akcie"), h("h1", {}, own.length ? kc(t.akcie) : "Zatím nic nemáš"), lead ? h("p", { class: "velke", style: "margin-top:20px" }, `Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:20px 0 28px" }, "Najdi firmu a dole na její stránce zvol „Koupeno, hlídej mi to“."), own.length ? null : finder("Kterou akcii máš?"),
+    return [hero(h("p", { class: "mute velke" }, own.length ? "Tvoje akcie teď mají hodnotu" : "Tvoje akcie"), h("h1", {}, own.length ? kc(t.akcie) : "Zatím nic nemáš"), lead ? h("p", { class: "velke", style: "margin-top:20px" }, `Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:20px 0 28px" }, "Najdi firmu a dole na její stránce zvol „Koupeno, hlídej mi to“."), own.length ? null : [finder("Kterou akcii máš?"), h("p", { class: "zkus" }, "Máš je v XTB nebo na Trading 212?", h("a", { href: "#/import" }, "Načti je najednou"))],
         own.length ? h("div", { class: "trojice" }, h("div", {}, h("strong", {}, t.spatny_rok == null ? "Neznámé" : kc(t.spatny_rok * t.celkem)), h("span", { class: "cap" }, "ztráta ve špatném roce, zhruba jednom z deseti")), h("div", {}, h("strong", {}, t.firem === 1 ? "1 firma" : t.firem < 5 ? `${t.firem} firmy` : `${t.firem} firem`), h("span", { class: "cap" }, t.tema ? `${pct(t.tema_podil, false)} v jednom tématu: ${t.tema}` : "bez velké sázky na jedno téma")), h("div", {}, h("strong", {}, pct(t.fondy / t.celkem || 0, false)), h("span", { class: "cap" }, "tvých peněz je v širokých fondech"))) : null),
       sheet(alerts.length ? h("section", {}, head("Projdi si"), h("ul", { class: "pozor" }, alerts.map(([z, u]) => h("li", {}, h("a", { href: "#/firma/" + z.ticker }, z.nazev), h("span", {}, u.text))))) : own.length ? h("section", {}, head("Nic nehoří", "Žádná z tvých podmínek se nenaplnila. Nedělat nic bývá správně.")) : null,
-        own.length ? h("section", {}, head("Co máš"), own.map(z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? "neznámé" : kc(z.hodnota), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "od nákupu"), cell(pct(z.trh), "světový fond"), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
-          h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, "Prodáno dnes"), del(z), z.bez_dane_od ? h("span", { class: "mute" }, `Bez daně od ${den(z.bez_dane_od)}`) : null)))) : null,
+        own.length ? h("section", {}, head("Co máš", null, go("#/import", "Načíst od brokera", true)), byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? "neznámé" : kc(z.hodnota), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "od nákupu"), cell(pct(z.trh), "světový fond"), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
+          h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, "Prodáno dnes"), del(z), z.bez_dane_od ? h("span", { class: "mute" }, `Bez daně od ${den(z.bez_dane_od)}`) : null))))) : null,
         watch.length ? h("section", {}, head("Co sleduješ"), watch.map(z => h("div", { class: "mam" }, name(z), cell(z.zaver_ted || "neznámé", "dnešní závěr"), cell(pct(z.zisk), "od uložení"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, "Než koupíš"), del(z))))) : null,
-        sold.length ? h("section", {}, head("Prodané"), sold.map(z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, `${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "výsledek"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, del(z))))) : null,
+        sold.length ? h("section", {}, head("Prodané"), byFirm(sold).map(l => many(l, z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, `${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), `vloženo ${kc(z.castka)}`), cell(pct(z.zisk), "výsledek"), cell(pct(z.trh), "světový fond"), h("div", { class: "akce" }, del(z)))))) : null,
         h("section", { style: "max-width:460px" }, field("Kolik máš v širokých fondech (Kč)", "Podle toho počítám, jak velká sázka je jedna firma.", funds)))];
+  },
+  async import() {
+    if (!account.jmeno) return [hero(h("h1", {}, "Načti, co už máš"), h("p", { class: "velke mute", style: "margin:20px 0 30px" }, "Nákupy z XTB a Trading 212 si přečtu sám. Zůstanou v tomhle počítači, proto potřebuješ účet."),
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { if (await askLogin(true)) route(); } }, "Založit účet"), h("button", { class: "btn line", onclick: async () => { if (await askLogin()) route(); } }, "Přihlásit")))];
+    const box = h("div", { class: "wrap" }), title = h("h1", { tabindex: "-1" }), lead = h("p", { class: "velke mute", style: "margin-top:20px" });
+    const intro = () => {
+      put(title, "Načti, co už máš"); put(lead, "Nahraj výpis od brokera. Nákupy i prodeje z něj přečtu a před uložením ti je ukážu.");
+      const file = h("input", { type: "file", id: "vypis", class: "skryte", accept: ".xlsx,.csv,.zip", onchange: () => file.files[0] && send(file.files[0]) }), msg = h("p", { class: "chyba", role: "alert" }), state = h("p", { class: "velke", "aria-live": "polite" });
+      const drop = h("label", { class: "pustit", for: "vypis", ondragover: e => { e.preventDefault(); drop.classList.add("nad-nim"); }, ondragleave: () => drop.classList.remove("nad-nim"), ondrop: e => { e.preventDefault(); drop.classList.remove("nad-nim"); if (e.dataTransfer.files[0]) send(e.dataTransfer.files[0]); } },
+        matchMedia("(pointer:coarse)").matches || innerWidth < 720 ? h("strong", {}, "Vyber soubor") : [h("strong", {}, "Přetáhni sem soubor"), h("span", { class: "mute" }, "nebo klikni a vyber ho")], h("span", { class: "mute" }, "Excel, CSV i ZIP"), file);
+      let busy = false;
+      const work = async (text, run) => {
+        if (busy) return; busy = true; msg.textContent = ""; msg2.textContent = ""; state.textContent = text; drop.classList.add("nacita"); btn.disabled = true;
+        try { return await run(); } finally { busy = false; state.textContent = ""; drop.classList.remove("nacita"); btn.disabled = false; file.value = ""; }
+      };
+      const send = async (f, currency) => {
+        try {
+          const r = await work("Čtu výpis a hledám firmy na burze…", () => api(`import/soubor?jmeno=${encodeURIComponent(f.name)}${currency ? "&mena=" + currency : ""}`, { method: "POST", body: f }));
+          if (!r) return;
+          if (r.chybi_mena) return put(ask, h("p", {}, h("strong", {}, "V jaké měně ten účet vedeš?")), h("div", { class: "row", style: "margin-top:12px" }, ["CZK", "EUR", "USD"].map(c => h("button", { type: "button", class: "btn line", onclick: () => { put(ask); send(f, c); } }, c))));
+          preview(r);
+        } catch (e) { msg.textContent = e.message; }
+      };
+      const ask = h("div", { "aria-live": "polite" }), key = h("input", { type: "password", autocomplete: "off", maxlength: 300 }), secret = h("input", { type: "password", autocomplete: "off", maxlength: 300 }), msg2 = h("p", { class: "chyba", role: "alert" }), btn = h("button", { class: "btn" }, "Načíst nákupy");
+      const direct = async () => { try { const r = await work("Stahuju historii z Trading 212. Dlouhá může trvat pár minut…", () => post("import/trading212", { klic: key.value, tajne: secret.value })); if (r) { await loadAccount(); preview(r); } } catch (e) { msg2.textContent = e.message; msg2.scrollIntoView({ block: "nearest" }); } };
+      put(box, h("section", {}, drop, ask, state, msg),
+        h("section", { class: "cols" }, h("div", {}, h("h2", { class: "mensi" }, "XTB"), h("ol", { class: "kroky" }, h("li", {}, "Otevři Historii účtu a v ní Peněžní operace."), h("li", {}, "Zvol období od prvního nákupu až do dneška."), h("li", {}, "Dej Export a stažený soubor nahraj sem.")),
+          h("p", { class: "mute" }, tip("Proč ne napřímo?", "XTB napojení pro cizí aplikace 14. března 2025 zrušilo. ", src("Zdroj", "https://www.xtb.com/int/help-center/our-platforms-6-4/does-xtb-offer-investment-automation-tools-4")), " Až přikoupíš, nahraj nový výpis. Doplním jen to, co přibylo.")),
+        h("div", {}, h("h2", { class: "mensi" }, "Trading 212"), account.trading212 ? [h("p", {}, "Je připojený, dokud aplikaci nevypneš."), h("div", { class: "row", style: "margin-top:20px" }, btn, h("button", { type: "button", class: "btn line", onclick: async () => { await api("import/trading212", { method: "DELETE" }); await loadAccount(); intro(); } }, "Odpojit"))]
+          : [h("ol", { class: "kroky" }, h("li", {}, "V aplikaci otevři Settings a API (Beta)."), h("li", {}, "Vytvoř klíč a zaškrtni jen History a History – Orders."), h("li", {}, "Obě části vlož sem. Nebo nahraj jejich výpis v CSV nahoře.")),
+            h("form", { class: "napojit", onsubmit: e => { e.preventDefault(); direct(); } }, field("API klíč", null, key), field("Tajná část", null, secret), h("div", {}, btn), h("p", { class: "mute small" }, "Klíč si pamatuju jen do vypnutí aplikace. Nikdy nic nekupuju ani neprodávám."))], msg2)));
+      if (account.trading212) btn.addEventListener("click", direct); else key.required = secret.required = true;
+    };
+    const preview = p => {
+      const usable = p.firmy.filter(f => f.ticker && f.nakupu), orphans = p.firmy.filter(f => !f.nakupu), lost = p.firmy.filter(f => !f.ticker && f.nakupu), held = usable.filter(f => !f.prodano).length, off = new Set(p.firmy.filter(f => f.vynechat).map(f => f.klic)), msg = h("p", { class: "chyba", role: "alert" });
+      const setFunds = h("input", { type: "checkbox", checked: !p.fondy_ted }), save = h("button", { class: "btn" }, "Uložit k mým akciím");
+      put(title, p.nove ? "Sedí to?" : "Nic nového"); put(lead, p.nove ? `Z ${p.broker === "XTB" ? "výpisu XTB" : "Trading 212"} jsem přečetl nákupy a prodeje. Zkontroluj je, teprve pak se uloží.` : "Všechno z výpisu už znám. Můžeš ale opravit, co jsem nepoznal, nebo přidat vynechané firmy.");
+      const fix = async (f, t) => { msg.textContent = ""; try { const keep = off; const r = await post("import/oprava", { nahled: p.nahled, klic: f.klic, ticker: t }); r.firmy.forEach(x => { x.vynechat = keep.has(x.klic); }); preview(r); } catch (e) { msg.textContent = e.message; } };
+      const change = (f, text) => h("details", { class: "opravit" }, h("summary", {}, text), finder("Napiš název firmy", t => fix(f, t)));
+      const row = f => h("div", { class: "mam nahled" }, h("label", { class: "volba" }, h("input", { type: "checkbox", checked: !off.has(f.klic), onchange: e => e.target.checked ? off.delete(f.klic) : off.add(f.klic) }), h("span", {}, h("strong", {}, f.nazev), h("span", { class: "cap" }, `${f.symbol}, ${f.nakupu} ${f.nakupu === 1 ? "nákup" : f.nakupu > 1 && f.nakupu < 5 ? "nákupy" : "nákupů"}` + (f.prodeju ? `, ${f.prodeju} ${f.prodeju === 1 ? "prodej" : f.prodeju < 5 ? "prodeje" : "prodejů"}` : "")))),
+        h("div", { class: "n" }, f.prodano ? "Prodáno" : kc(f.vlozeno), h("span", { class: "cap" }, f.prodano ? "už nedržíš" : "vloženo")),
+        f.nesedi ? h("p", { class: "duvod chyba" }, "Cena na burze se od té tvojí hodně liší. Je to opravdu tahle firma?") : null, f.chybi_nakup ? h("p", { class: "duvod" }, "Prodáno je víc, než kolik je ve výpisu koupeno. Nahraj výpis za celé období, jinak starší nákup chybí.") : null,
+        f.zapsane ? h("p", { class: "duvod" }, "Ručně zapsaný nákup spojím s tímhle, nebude tam dvakrát.") : null, change(f, "Je to jiná firma"));
+      save.onclick = async () => { save.disabled = true; msg.textContent = ""; try { await post("import/ulozit", { nahled: p.nahled, vynechat: [...off], fondy: p.fondy.length > 0 && setFunds.checked }); location.hash = "#/moje"; } catch (e) { msg.textContent = e.message; save.disabled = false; } };
+      put(box, lost.length ? h("section", {}, head("Tyhle jsem nepoznal", "Najdi je podle názvu. Co necháš být, zatím neuložím."), lost.map(f => h("div", { class: "mam nahled" }, h("div", {}, h("strong", {}, f.nazev), h("span", { class: "cap" }, f.symbol)), h("div", { class: "n" }, f.prodano ? "Prodáno" : kc(f.vlozeno), h("span", { class: "cap" }, f.prodano ? "už nedržíš" : "vloženo")), h("div", { class: "opravit" }, finder("Napiš název firmy", t => fix(f, t)))))) : null,
+        usable.length ? h("section", {}, head(held === 1 ? "1 firma, kterou držíš" : held > 1 && held < 5 ? `${held} firmy, které držíš` : held ? `${held} firem, které držíš` : "Prodané firmy", "Odškrtni, co nechceš hlídat."), usable.map(row)) : null,
+        orphans.length ? h("section", {}, head("Chybí mi starší nákupy", "Tyhle firmy výpis zná jen z prodeje. Nahraj výpis za celé období, jinak je vynechám."), h("p", {}, orphans.map(f => f.nazev).join(", "))) : null,
+        p.fondy.length ? h("section", {}, head(`Fondy za ${kc(p.fondy_celkem)}`, "Fondy nehodnotím jako firmy. Potřebuju ale vědět, kolik v nich máš, abych poznal velkou sázku na jednu firmu."), h("p", {}, p.fondy.map(f => f.nazev).join(", ")),
+          h("label", { class: "volba", style: "margin-top:20px" }, setFunds, h("span", {}, "Zapsat tuhle částku do širokých fondů", p.fondy_ted ? h("span", { class: "cap" }, `Nahradí ${kc(p.fondy_ted)}, které tam máš teď.`) : h("span", { class: "cap" }, "Nech zaškrtnuté, jen když jsou to opravdu široké fondy.")))) : null,
+        h("section", {}, p.preskoceno ? h("p", { class: "mute", style: "margin-bottom:20px" }, `Řádků, které nejsou nákup ani prodej akcie: ${p.preskoceno}. Třeba páka nebo rozdělení akcií. Ty jsem přeskočil.`) : null, msg, h("div", { class: "row" }, save, h("button", { class: "btn line", onclick: intro }, "Zpět"))));
+      scrollTo({ top: 0, behavior: "instant" }); title.focus({ preventScroll: true });
+    };
+    intro();
+    return [hero(h("p", { class: "zpet" }, h("a", { href: "#/moje" }, "← Moje akcie")), title, lead), h("div", { class: "sheet" }, box)];
   },
   plan() {
     const saved = JSON.parse(localStorage.getItem("plan") || "null") || { ted: 50000, mesicne: 5000, roky: 20, cil: 2000000, poplatek: 0.2 }, h1 = h("h1", {}, "Počítám…"), sub = h("p", { class: "velke mute", style: "margin-top:20px" }), grid = h("div", { class: "sto", "aria-hidden": "true" }, Array.from({ length: 100 }, () => h("i"))), out = h("div", {});
@@ -474,7 +531,7 @@ let turn = 0, first = true;
 async function route() {
   const me = ++turn; let name = "", args = [];
   try { [name = "", ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent); } catch { name = "?"; }
-  const active = "#/" + ({ tema: "trendy", firma: "firmy", denik: "moje" }[name] || name);
+  const active = "#/" + ({ tema: "trendy", firma: "firmy", denik: "moje", import: "moje" }[name] || name);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === active ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.getElementById("hledat").style.visibility = ["", "firmy"].includes(name) ? "hidden" : "";
   const known = Object.hasOwn(pages, name), slow = setTimeout(() => me === turn && root.replaceChildren(hero(h("h1", { class: "nacita" }, "Stahuju data…"), h("p", { class: "velke mute", style: "margin-top:20px" }, "Poprvé to může trvat i půl minuty."))), 150);

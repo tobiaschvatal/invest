@@ -39,7 +39,7 @@ def in_czk(hist: pd.DataFrame, ticker: str, currency: str | None) -> pd.Series:
     """Cena včetně dividend převedená na koruny. Kurz chybějící v daný den se bere z předchozího."""
     if ticker not in hist or not currency:
         return pd.Series(dtype=float)
-    s = hist[ticker].dropna()
+    s = hist[ticker].dropna() / (100 if currency in UNITS else 1)  # Londýn uvádí ceny v pencích
     fx = pair(currency)
     if fx is None:
         return s
@@ -86,17 +86,18 @@ def watch(e: dict, gain: float | None, verdict_now: str | None, share: float | N
     out = []
     limit = e.get("hranice")
     if gain is not None and limit and gain <= -limit / 100:
-        out.append({"druh": "pozor", "text": f"Je {-gain * 100:.0f} % pod nákupem a tvoje hranice byla {limit} %. Platí ještě tvůj důvod ke koupi?"})
+        out.append({"klic": "hranice", "druh": "pozor", "text": f"Je {-gain * 100:.0f} % pod nákupem a tvoje hranice byla {limit} %. Platí ještě tvůj důvod ke koupi?"})
     order = {sc.GO: 2, sc.WAIT: 1, sc.NO: 0}
     # Po změně vzorců se závěry porovnávat nedají, rozdíl by nebyl změna firmy.
-    if e.get("verze") == sc.VERSION and verdict_now in order and order[verdict_now] < order.get(e["zaver"], -1):
-        out.append({"druh": "pozor", "text": f"Hodnocení se zhoršilo: „{e['zaver']}“ → „{verdict_now}“."})
+    if e.get("verze") == sc.VERSION and verdict_now in order and order[verdict_now] < order.get(e.get("zaver"), -1):
+        out.append({"klic": "zhorseni", "druh": "pozor", "text": f"Hodnocení se zhoršilo: „{e['zaver']}“ → „{verdict_now}“."})
     if share is not None and share > MAX_SHARE:
-        out.append({"druh": "pozor", "text": f"Tvoří {share * 100:.0f} % všeho, co máš v akciích. Jedna špatná zpráva se na tobě pozná."})
+        out.append({"klic": "podil", "druh": "pozor", "text": f"Tvoří {share * 100:.0f} % všeho, co máš v akciích. Jedna špatná zpráva se na tobě pozná."})
     if e["typ"] == "mam":
         left = (tax_free(e["datum"]) - today).days
         if 0 < left <= 120:
-            out.append({"druh": "info", "text": f"Za {left} dní splní tříletý daňový test. Prodej potom je bez daně."})
+            d = date.fromisoformat(e["datum"])
+            out.append({"klic": "dan", "druh": "info", "text": f"Za {left} dní splní nákup z {d.day}. {d.month}. {d.year} tříletý daňový test. Prodej potom je bez daně."})
     return out
 
 
@@ -108,6 +109,8 @@ def build(entries: list[dict], series: dict[str, pd.Series], world: pd.Series, f
         s = series.get(e["ticker"], pd.Series(dtype=float))
         end = e.get("prodano")
         g, w = growth(s, e["datum"], end), growth(world, e["datum"], end)
+        if g is None and not end and e.get("kusy") and e.get("castka") and len(s):
+            g = e["kusy"] * float(s.iloc[-1]) / e["castka"]  # historie cen začíná až po nákupu, ale od brokera znám počet kusů
         rows.append({**e, "zisk": g - 1 if g else None, "trh": w - 1 if w else None, "hodnota": e["castka"] * g if g and e.get("castka") else None})
         if e["typ"] == "mam" and rows[-1]["hodnota"] and w:
             values[e["ticker"]] = values.get(e["ticker"], 0) + rows[-1]["hodnota"]
