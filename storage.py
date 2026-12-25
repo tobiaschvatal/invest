@@ -24,7 +24,8 @@ def _pool():
         if url not in _pools:
             from psycopg_pool import ConnectionPool
 
-            pool = ConnectionPool(url, min_size=0, max_size=4, max_idle=120, timeout=30, check=ConnectionPool.check_connection, open=True)
+            pool = ConnectionPool(url, min_size=0, max_size=4, max_idle=120, timeout=30, check=ConnectionPool.check_connection, open=True,
+                                  kwargs={"prepare_threshold": None})  # předpřipravené dotazy nesnese rozdělovač spojení, který Neon nabízí
             with pool.connection() as c:
                 c.execute("CREATE TABLE IF NOT EXISTS ulozeno (nazev text PRIMARY KEY, hodnota text NOT NULL)")
             atexit.register(pool.close)
