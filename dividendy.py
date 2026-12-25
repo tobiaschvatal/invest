@@ -5,6 +5,8 @@ from datetime import date, timedelta
 
 import pandas as pd
 
+import portfolio
+
 CZECH_TAX = 0.15
 # Země: (kolik srazí u zdroje, kolik z toho smlouva dovolí započítat na českou daň).
 # Zdroj: PwC Worldwide Tax Summaries, sazby pro cizí drobné akcionáře a tabulka českých smluv, ověřeno 12/2026.
@@ -21,6 +23,8 @@ TAXES = {
 
 def tax(country: str | None) -> tuple[float, float, bool]:
     """Srážka u zdroje, doplatek v Česku a jestli zemi známe. Co cizina srazí nad smlouvu, si v Česku započítat nejde."""
+    if not portfolio.czech_tax():
+        return 0.0, 0.0, True
     if country not in TAXES:
         return CZECH_TAX, 0.0, False
     held, credit = TAXES[country]
@@ -51,7 +55,7 @@ def expected(paid: list[tuple[date, float]], today: date) -> list[tuple[date, fl
 
 
 def build(records: list[dict], paid: dict[str, list[tuple[str, float]]], close: dict[str, pd.Series], rate, info: dict[str, dict], known: dict[str, str | None], today: date | None = None) -> dict:
-    """`paid` jsou výplaty na akcii v měně burzy, `close` ceny v korunách bez dividend, `rate(ticker, den)` převod na koruny."""
+    """`paid` jsou výplaty na akcii v měně burzy, `close` ceny v měně člověka bez dividend, `rate(ticker, den)` převod na ni."""
     today = today or date.today()
     firms, plan, silent, none, guess = [], [], set(), [], []
     got = this_year = 0.0
@@ -87,5 +91,5 @@ def build(records: list[dict], paid: dict[str, list[tuple[str, float]]], close: 
         if not sure:
             guess.append(name)
     total = lambda k: sum(f[k] for f in firms)
-    return {"rok": {"hrube": total("hrube"), "ciste": total("ciste"), "doplatek": total("doplatek")}, "prislo": got, "letos": this_year,
+    return {"zdaneno": portfolio.czech_tax(), "rok": {"hrube": total("hrube"), "ciste": total("ciste"), "doplatek": total("doplatek")}, "prislo": got, "letos": this_year,
             "firmy": sorted(firms, key=lambda f: -f["ciste"]), "prijde": sorted(plan, key=lambda p: p["datum"]), "nevyplaci": sorted(none), "bez_dat": sorted(silent), "odhad_dane": sorted(guess)}

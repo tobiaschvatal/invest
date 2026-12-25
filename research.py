@@ -1,6 +1,7 @@
 """AI rešerše: Claude hledá na webu, každé tvrzení musí mít skutečně nalezený odkaz."""
 from __future__ import annotations
 
+from jazyk import about, lang, tx
 import json
 from datetime import date
 from typing import Literal
@@ -15,7 +16,7 @@ PRICE_IN, PRICE_OUT, PRICE_SEARCH = 4 / 1e6, 20 / 1e6, 0.01  # USD, orientačně
 
 
 class Fakt(BaseModel):
-    tvrzeni: str = Field(description="Jedno konkrétní ověřitelné tvrzení česky, bez odhadů")
+    tvrzeni: str = Field(description="Jedno konkrétní ověřitelné tvrzení, bez odhadů")
     datum: str = Field(description="Datum události nebo článku YYYY-MM-DD, případně YYYY-MM; prázdné, když není známé")
     url: str = Field(description="Přesné URL z výsledků vyhledávání")
     smer: Literal["pro", "proti", "neutralni"]
@@ -59,7 +60,7 @@ class NovaTemata(BaseModel):
     temata: list[NoveTema]
 
 
-SYSTEM = """Jsi pečlivý investiční rešeršista. Píšeš česky, stručně a bez žargonu pro laika, který investuje vlastní peníze.
+SYSTEM = """Jsi pečlivý investiční rešeršista. Píšeš {jazyk}, stručně a bez žargonu pro laika, který investuje vlastní peníze.
 
 Pravidla:
 - Nejdřív hledej na webu. Upřednostni prvotní zdroje: zprávy firem, úřady, výsledky hospodaření, velké agentury.
@@ -106,7 +107,7 @@ def _ask(client, prompt: str, schema: type[BaseModel], searches: int) -> dict:
         with client.beta.messages.stream(
             model=MODEL,
             max_tokens=32000,
-            system=SYSTEM,
+            system=SYSTEM.replace("{jazyk}", "česky" if lang() == "cs" else f"výhradně jazykem {about('reserse')} (write every output field in {about('reserse')}, whatever language the sources use)"),
             messages=messages,
             # Přímé volání: výsledky hledání vidíme celé a můžeme podle nich ověřit odkazy.
             tools=[{"type": "web_search_20260318", "name": "web_search", "max_uses": searches, "allowed_callers": ["direct"]}],
@@ -128,8 +129,8 @@ def _ask(client, prompt: str, schema: type[BaseModel], searches: int) -> dict:
         if getattr(r, "container", None):
             extra = {"container": r.container.id}
     if r.stop_reason != "end_turn" or r.parsed_output is None:
-        raise ResearchError({"refusal": "AI tento dotaz odmítla zpracovat.", "max_tokens": "Odpověď AI byla příliš dlouhá.",
-                             "pause_turn": "Rešerše trvala příliš dlouho."}.get(r.stop_reason, "AI nevrátila použitelnou odpověď."))
+        raise ResearchError({"refusal": tx("AI tento dotaz odmítla zpracovat."), "max_tokens": tx("Odpověď AI byla příliš dlouhá."),
+                             "pause_turn": tx("Rešerše trvala příliš dlouho.")}.get(r.stop_reason, tx("AI nevrátila použitelnou odpověď.")))
     parsed = r.parsed_output
     dropped = drop_unsourced(parsed, urls)
     for item in getattr(parsed, "temata", [parsed]):
@@ -148,7 +149,7 @@ def check_key(api_key: str) -> bool:
         client_for(api_key).with_options(timeout=15, max_retries=0).models.list(limit=1)
         return True
     except anthropic.AuthenticationError as e:
-        raise ResearchError("Tento API klíč neplatí.") from e
+        raise ResearchError(tx("Tento API klíč neplatí.")) from e
     except anthropic.APIError:
         return False
 
@@ -157,23 +158,23 @@ def run(prompt: str, schema: type[BaseModel], api_key: str | None, searches: int
     try:
         if client is None:
             if not api_key:
-                raise ResearchError("Nejdřív si připoj svého Clauda.")
+                raise ResearchError(tx("Nejdřív si připoj svého Clauda."))
             client = client_for(api_key)
         return _ask(client, prompt, schema, searches)
     except anthropic.AuthenticationError as e:
-        raise ResearchError("Tvůj API klíč neplatí. Změň ho v účtu.") from e
+        raise ResearchError(tx("Tvůj API klíč neplatí. Změň ho v účtu.")) from e
     except anthropic.PermissionDeniedError as e:
-        raise ResearchError("Tento API klíč nemá potřebné oprávnění.") from e
+        raise ResearchError(tx("Tento API klíč nemá potřebné oprávnění.")) from e
     except anthropic.RateLimitError as e:
-        raise ResearchError("Vyčerpaný limit požadavků. Zkus to za chvíli.") from e
+        raise ResearchError(tx("Vyčerpaný limit požadavků. Zkus to za chvíli.")) from e
     except anthropic.APIStatusError as e:
-        raise ResearchError(f"Služba AI vrátila chybu {e.status_code}: {e.message}") from e
+        raise ResearchError(tx("Služba AI vrátila chybu {0}: {1}", e.status_code, e.message)) from e
     except anthropic.APIConnectionError as e:
-        raise ResearchError("Nepodařilo se spojit se službou AI.") from e
+        raise ResearchError(tx("Nepodařilo se spojit se službou AI.")) from e
     except (ValidationError, json.JSONDecodeError) as e:
-        raise ResearchError("AI vrátila neúplnou odpověď. Zkus to znovu.") from e
+        raise ResearchError(tx("AI vrátila neúplnou odpověď. Zkus to znovu.")) from e
     except anthropic.AnthropicError as e:
-        raise ResearchError("Rešerše se nepovedla. Zkus to znovu.") from e
+        raise ResearchError(tx("Rešerše se nepovedla. Zkus to znovu.")) from e
 
 
 def theme_prompt(name: str, desc: str, data: dict) -> str:

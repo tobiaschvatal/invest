@@ -1,6 +1,7 @@
 """Hodnocení z číselných faktů. Čisté funkce bez sítě a bez UI."""
 from __future__ import annotations
 
+from jazyk import about, tx
 import math
 
 import numpy as np
@@ -178,9 +179,9 @@ WORDS = {"oceneni": ("levné", "střední", "drahé"), "riziko": ("vysoká", "st
 
 def word(score: float | None, grade: str = "") -> str:
     if score is None:
-        return "neznámé"
+        return tx("neznámé")
     good, middle, bad = WORDS.get(grade, ("silné", "průměrné", "slabé"))
-    return good if score >= 65 else middle if score >= 35 else bad
+    return tx(good if score >= 65 else middle if score >= 35 else bad)
 
 
 def _parts(g: dict, ph: str | None, horizon: str, in_theme: bool) -> tuple[dict, dict, float]:
@@ -211,63 +212,63 @@ def explain(g: dict, ph: str | None, horizon: str, in_theme: bool = True) -> str
     """Jedna věta, proč závěr vyšel takhle."""
     v, score = verdict(g, ph, horizon, in_theme)
     if v == UNKNOWN:
-        return "Chybí důležité údaje, tak radši nic netvrdím."
+        return tx("Chybí důležité údaje, tak radši nic netvrdím.")
     vals, known, _ = _parts(g, ph, horizon, in_theme)
     by = sorted(known, key=lambda k: known[k] * (vals[k] - 50))
-    plus, minus = [SAY[k][0] for k in reversed(by) if vals[k] >= 60][:2], [SAY[k][1] for k in by if vals[k] < 40][:2]
+    plus, minus = [tx(SAY[k][0]) for k in reversed(by) if vals[k] >= 60][:2], [tx(SAY[k][1]) for k in by if vals[k] < 40][:2]
     if v == WAIT and score >= 60:
         worst = min((k for k in known if k != "faze"), key=lambda k: vals[k])
-        return f"Celkově vychází dobře, ale {SAY[worst][1]} je tak velké mínus, že radši počkat." if worst != "riziko" else "Celkově vychází dobře, ale prudké výkyvy jsou tak velké mínus, že radši počkat."
-    text = " ".join(x for x in (f"Pomáhá {' a '.join(plus)}." if plus else "", f"Brzdí {' a '.join(minus)}." if minus else "") if x)
-    return text or "Nic výrazně nevyčnívá, ani dobře, ani špatně."
+        return tx("Celkově vychází dobře, ale {0} je tak velké mínus, že radši počkat.", tx(SAY[worst][1])) if worst != "riziko" else tx("Celkově vychází dobře, ale prudké výkyvy jsou tak velké mínus, že radši počkat.")
+    text = " ".join(x for x in (tx("Pomáhá {0}.", tx(" a ").join(plus)) if plus else "", tx("Brzdí {0}.", tx(" a ").join(minus)) if minus else "") if x)
+    return text or tx("Nic výrazně nevyčnívá, ani dobře, ani špatně.")
 
 
 def pct(x, sign=True) -> str:
     x = num(x)
     if x is None:
-        return "neznámé"
-    return f"{x * 100:{'+' if sign else ''}.0f} %".replace("-", "−")
+        return tx("neznámé")
+    return f"{x * 100:{'+' if sign else ''}.0f} %".replace("-", "−").replace(" %", about("procento"))
 
 
 def reasons(ticker, px, bench, m, g, ph) -> tuple[list[str], list[str]]:
     pro, con = [], []
     if m["f_znamo"] >= 6:
-        share, text = m["f_splneno"] / m["f_znamo"], f"V pořádku má {m['f_splneno']} z {m['f_znamo']} kontrol hospodaření."
+        share, text = m["f_splneno"] / m["f_znamo"], tx("V pořádku má {0} z {1} kontrol hospodaření.", m['f_splneno'], m['f_znamo'])
         if share >= 0.75:
             pro.append(text)
         elif share <= 0.4:
             con.append(text)
     if m["ztrata"]:
-        con.append("Za poslední účetní rok byla ve ztrátě.")
+        con.append(tx("Za poslední účetní rok byla ve ztrátě."))
     if m["pali_hotovost"]:
-        con.append("Peníze jí z provozu odtékají, takže žije z toho, co vybrala od investorů.")
+        con.append(tx("Peníze jí z provozu odtékají, takže žije z toho, co vybrala od investorů."))
     elif m["testy"].get("Hotovost je lepší než účetní výsledek") is False and not m["ztrata"]:
-        con.append("Vykázaný zisk není krytý hotovostí z provozu.")
+        con.append(tx("Vykázaný zisk není krytý hotovostí z provozu."))
     if (m["nove_akcie"] or 0) > 0.02:
-        con.append(f"Za rok přibylo {pct(m['nove_akcie'], False)} nových akcií, takže podíl současných vlastníků se ředí.")
+        con.append(tx("Za rok přibylo {0} nových akcií, takže podíl současných vlastníků se ředí.", pct(m['nove_akcie'], False)))
     if (m["hruby_zisk_aktiva"] or 0) >= 0.4:
-        pro.append("Ze svého majetku dokáže vytěžit hodně.")
+        pro.append(tx("Ze svého majetku dokáže vytěžit hodně."))
     if m["z"] is not None and m["z"] < 1.1:
-        con.append("Podle účetnictví má zvýšené riziko finančních potíží. U energetik a nemovitostí to bývá časté.")
+        con.append(tx("Podle účetnictví má zvýšené riziko finančních potíží. U energetik a nemovitostí to bývá časté."))
     if g["oceneni"] is not None and g["oceneni"] >= 65:
-        pro.append("Na to, kolik vydělává, je levnější než většina velkých firem.")
+        pro.append(tx("Na to, kolik vydělává, je levnější než většina velkých firem."))
     if g["oceneni"] is not None and g["oceneni"] < 35:
-        con.append("Na to, kolik vydělává, je dražší než většina velkých firem.")
+        con.append(tx("Na to, kolik vydělává, je dražší než většina velkých firem."))
     mom = momentum(px, ticker, bench)
     if mom is not None and abs(mom) >= 0.1:
-        (pro if mom > 0 else con).append(f"Dlouhodobější trend je {'lepší' if mom > 0 else 'horší'} než u světového trhu.")
+        (pro if mom > 0 else con).append(tx("Dlouhodobější trend je {0} než u světového trhu.", tx("lepší") if mom > 0 else tx("horší")))
     s = px[ticker] if ticker in px else pd.Series(dtype=float)
     vol, dd = volatility(s), drawdown(s)
     if vol is not None and vol > 0.5:
-        con.append("Cena velmi kolísá.")
+        con.append(tx("Cena velmi kolísá."))
     if dd is not None and dd < -0.35:
-        con.append(f"Za poslední rok zažila propad o {pct(-dd, False)} z vrcholu.")
+        con.append(tx("Za poslední rok zažila propad o {0} z vrcholu.", pct(-dd, False)))
     if (g["riziko"] or 0) >= 65:
-        pro.append("Kurz je na akcii klidný.")
+        pro.append(tx("Kurz je na akcii klidný."))
     if ph == "pada":
-        con.append("Ceny firem v celém tématu výrazně padají.")
+        con.append(tx("Ceny firem v celém tématu výrazně padají."))
     if len(s.dropna()) and not traded(s):
-        con.append("Yahoo má jen pár cen nebo se cena nehýbe. Firma je na burze krátce, nebo se přestala obchodovat.")
+        con.append(tx("Yahoo má jen pár cen nebo se cena nehýbe. Firma je na burze krátce, nebo se přestala obchodovat."))
     if ph == "horke":
-        con.append("Téma je horké, nadšení už může být v ceně.")
+        con.append(tx("Téma je horké, nadšení už může být v ceně."))
     return pro, con

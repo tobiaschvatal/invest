@@ -1,6 +1,8 @@
 """Na čem peníze stojí: obory, země a měny. Popisuje, neradí."""
 from __future__ import annotations
 
+from jazyk import tx
+
 ROWS = 5
 UNKNOWN, FUNDS, REST = "Neznámé", "Široké fondy", "Ostatní"
 SECTORS = {
@@ -24,6 +26,10 @@ CURRENCIES = {
 }
 
 
+def _shown(g: dict) -> dict:
+    return {**g, "nazev": tx(g["nazev"]), "druh": {UNKNOWN: "nezname", FUNDS: "fondy", REST: "ostatni"}.get(g["nazev"], "")}
+
+
 def _rows(shares: dict[str, float], names: dict[str, str], label, funds: float, world: dict[str, float] | None = None) -> list[dict]:
     groups: dict[str, dict] = {}
     add = lambda k: groups.setdefault(k, {"nazev": k, "podil": 0.0, "firmy": [], "svet": (world or {}).get(k)})
@@ -40,9 +46,9 @@ def _rows(shares: dict[str, float], names: dict[str, str], label, funds: float, 
     unknown = [g for g in rows if g["nazev"] == UNKNOWN]
     rows = [g for g in rows if g["nazev"] != UNKNOWN]
     if len(rows) <= ROWS + 1:
-        return rows + unknown
+        return [_shown(g) for g in rows + unknown]
     rest = rows[ROWS:]
-    return [*rows[:ROWS], {"nazev": REST, "podil": sum(g["podil"] for g in rest), "firmy": [f for g in rest for f in g["firmy"]], "svet": None}, *unknown]
+    return [_shown(g) for g in [*rows[:ROWS], {"nazev": REST, "podil": sum(g["podil"] for g in rest), "firmy": [f for g in rest for f in g["firmy"]], "svet": None}, *unknown]]
 
 
 def build(records: list[dict], funds_share: float, info: dict[str, dict], world: dict[str, float]) -> dict:
@@ -57,5 +63,5 @@ def build(records: list[dict], funds_share: float, info: dict[str, dict], world:
     sectors = _rows(shares, names, named(SECTORS, "sector"), funds_share, world)
     return {"obory": sectors, "zeme": _rows(shares, names, named(COUNTRIES, "country"), funds_share),
             "meny": _rows(shares, names, lambda t: CURRENCIES.get(v.upper(), v) if (v := get(t, "financialCurrency")) else None, funds_share),
-            "hlavni": next((g for g in sectors if g["nazev"] not in (UNKNOWN, FUNDS, REST)), None), "fondy": funds_share, "rozpocteno": bool(funds_share and world),
+            "hlavni": next((g for g in sectors if not g["druh"]), None), "fondy": funds_share, "rozpocteno": bool(funds_share and world),
             "chybi": sorted({names[t] for t in names if t not in shares})}

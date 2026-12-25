@@ -7,18 +7,18 @@ import time
 
 
 def on() -> bool:
-    return os.environ.get("KOMPAS_SERVER") == "1"
+    return os.environ.get("NAYSAY_SERVER") == "1"
 
 
 def owner_code() -> str:
     """Tajný kód, kterým si správce založí první účet a případně obnoví heslo."""
-    return os.environ.get("KOMPAS_KOD", "").strip()
+    return os.environ.get("NAYSAY_KOD", "").strip()
 
 
 def hosts() -> list[str]:
     if not on():
         return ["localhost", "127.0.0.1", "testserver"]
-    names = [os.environ.get("RENDER_EXTERNAL_HOSTNAME", ""), *os.environ.get("KOMPAS_ADRESA", "").split(",")]
+    names = [os.environ.get("RENDER_EXTERNAL_HOSTNAME", ""), *os.environ.get("NAYSAY_ADRESA", "").split(",")]
     return [n.strip() for n in names if n.strip()]
 
 
@@ -27,9 +27,9 @@ def check() -> None:
     if not on():
         return
     if len(owner_code()) < 20:
-        raise SystemExit("Chybí KOMPAS_KOD, tajný kód správce o aspoň 20 znacích.")
+        raise SystemExit("Chybí NAYSAY_KOD, tajný kód správce o aspoň 20 znacích.")
     if not hosts():
-        raise SystemExit("Chybí KOMPAS_ADRESA, adresa, na které Kompas poběží.")
+        raise SystemExit("Chybí NAYSAY_ADRESA, adresa, na které Naysay poběží.")
     if not os.environ.get("DATABASE_URL"):
         raise SystemExit("Chybí DATABASE_URL. Bez databáze by se účty při každém uspání serveru smazaly.")
 

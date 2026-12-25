@@ -22,7 +22,7 @@ import server
 import sources
 import storage
 
-H = {"X-Kompas": "1"}
+H = {"X-Naysay": "1"}
 web = TestClient(server.app)
 
 
@@ -219,10 +219,10 @@ def test_accounts_are_separate(monkeypatch):
 
 def test_login_logout_and_limits():
     a = person("Cyril")
-    token = a.cookies["kompas"]
+    token = a.cookies["naysay"]
     assert a.post("/api/registrace", json={"jmeno": "cyril", "heslo": "jine heslo"}).status_code == 400
     a.post("/api/odhlaseni")
-    assert TestClient(server.app, cookies={"kompas": token}).get("/api/moje").status_code == 401
+    assert TestClient(server.app, cookies={"naysay": token}).get("/api/moje").status_code == 401
     assert a.post("/api/prihlaseni", json={"jmeno": "Cyril", "heslo": "dlouhe heslo"}).status_code == 200 and a.get("/api/moje").status_code == 200
     for _ in range(10):
         a.post("/api/prihlaseni", json={"jmeno": "Cyril", "heslo": "spatne"})
@@ -272,10 +272,10 @@ def line(start, end):
 
 def test_value_in_crowns_includes_currency():
     hist = pd.DataFrame({"X": line(100, 200), "USDCZK=X": line(20, 10), "L": line(1000, 1100), "GBPCZK=X": 30.0})
-    s = portfolio.in_czk(hist, "X", "USD")
+    s = portfolio.in_base(hist, "X", "USD")
     assert portfolio.growth(s, "2024-01-01") == pytest.approx(1.0)  # akcie se zdvojnásobila, dolar zlevnil na půl
-    assert portfolio.growth(portfolio.in_czk(hist, "L", "GBp"), "2024-01-01") == pytest.approx(1.1)
-    assert portfolio.in_czk(hist, "X", "JPY").empty
+    assert portfolio.growth(portfolio.in_base(hist, "L", "GBp"), "2024-01-01") == pytest.approx(1.1)
+    assert portfolio.in_base(hist, "X", "JPY").empty
 
 
 def entry(**kw):
@@ -348,7 +348,7 @@ def test_trend_ignores_exchange_rate():
     px = pd.DataFrame({"X.PR": 100.0 + np.sin(np.arange(600)) * .01, "ACWI": 100.0}, index=DAYS)
     fx = pd.DataFrame({"USDCZK=X": line(25, 18)})
     both = px.join(fx)
-    kc = pd.DataFrame({t: portfolio.in_czk(both, t, portfolio.currency_of(t)) for t in px})
+    kc = pd.DataFrame({t: portfolio.in_base(both, t, portfolio.currency_of(t)) for t in px})
     assert sc.momentum(px, "X.PR", "ACWI") == pytest.approx(0, abs=.001) and sc.momentum(kc, "X.PR", "ACWI") > .1
 
 

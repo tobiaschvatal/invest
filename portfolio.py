@@ -1,6 +1,7 @@
-"""Co mám, co hrozí a jestli to má cenu. Všechno v korunách a proti světovému fondu, protože ten je skutečná alternativa."""
+"""Co mám, co hrozí a jestli to má cenu. Všechno v měně, kterou si člověk zvolil, a proti světovému fondu, protože ten je skutečná alternativa."""
 from __future__ import annotations
 
+from jazyk import base, date_text, tx
 import math
 from datetime import date, timedelta
 
@@ -23,20 +24,40 @@ def unit(currency: str | None) -> str | None:
 
 def pair(currency: str | None) -> str | None:
     c = unit(currency)
-    return f"{c}CZK=X" if c and c != "CZK" else None
+    return f"{c}{base()}=X" if c and c != base() else None
 
 
 SUFFIX = {"PR": "CZK", "DE": "EUR", "F": "EUR", "PA": "EUR", "AS": "EUR", "MI": "EUR", "MC": "EUR", "BR": "EUR", "HE": "EUR", "VI": "EUR", "SG": "EUR", "MU": "EUR",
           "DU": "EUR", "LS": "EUR", "L": "GBp", "SW": "CHF", "ST": "SEK", "CO": "DKK", "OL": "NOK", "WA": "PLN", "T": "JPY", "HK": "HKD", "TO": "CAD", "AX": "AUD"}
-FX = sorted(f"{x}CZK=X" for x in {*map(unit, SUFFIX.values()), "USD"} - {"CZK"})
+
+
+def fx_pairs() -> list[str]:
+    """Kurzy všech známých burz k měně člověka."""
+    return sorted(p for c in {*SUFFIX.values(), "USD"} if (p := pair(c)))
+
+
+def converted(entries: list[dict], fx: pd.DataFrame) -> list[dict]:
+    """Zaplacené částky v měně člověka, kurzem dne nákupu. Každý záznam si pamatuje měnu, ve které vznikl."""
+    out = []
+    for e in entries:
+        p = pair(e.get("mena") or "CZK")
+        if p and e.get("castka"):
+            rates = fx[p].dropna() if p in fx else pd.Series(dtype=float)
+            before = rates.loc[: pd.Timestamp(e["datum"])]
+            rate = float(before.iloc[-1]) if len(before) else float(rates.iloc[0]) if len(rates) else None
+            if not rate:
+                raise ValueError(p)
+            e = {**e, "castka": e["castka"] * rate, "mena": base()}
+        out.append(e)
+    return out
 
 
 def currency_of(ticker: str, info: dict | None = None) -> str | None:
     return (info or {}).get("currency") or (SUFFIX.get(ticker.rsplit(".", 1)[1]) if "." in ticker else "USD")
 
 
-def in_czk(hist: pd.DataFrame, ticker: str, currency: str | None) -> pd.Series:
-    """Cena včetně dividend převedená na koruny. Kurz chybějící v daný den se bere z předchozího."""
+def in_base(hist: pd.DataFrame, ticker: str, currency: str | None) -> pd.Series:
+    """Cena včetně dividend převedená na měnu člověka. Kurz chybějící v daný den se bere z předchozího."""
     if ticker not in hist or not currency:
         return pd.Series(dtype=float)
     s = hist[ticker].dropna() / (100 if currency in UNITS else 1)  # Londýn uvádí ceny v pencích
@@ -49,10 +70,15 @@ def in_czk(hist: pd.DataFrame, ticker: str, currency: str | None) -> pd.Series:
 
 
 def growth(s: pd.Series, start: str, end: str | None = None) -> float | None:
-    """Kolikrát se vložená koruna znásobila od nákupu."""
+    """Kolikrát se vložené peníze znásobily od nákupu."""
     s = s.loc[: pd.Timestamp(end)] if end else s
     before = s.loc[: pd.Timestamp(start)]
     return float(s.iloc[-1] / before.iloc[-1]) if len(before) and before.iloc[-1] > 0 else None
+
+
+def czech_tax() -> bool:
+    """Daně zatím umíme jen české. Kdo počítá v jiné měně, uvidí čísla před zdaněním."""
+    return base() == "CZK"
 
 
 def tax_free(bought: str) -> date:
@@ -86,18 +112,18 @@ def watch(e: dict, gain: float | None, verdict_now: str | None, share: float | N
     out = []
     limit = e.get("hranice")
     if gain is not None and limit and gain <= -limit / 100:
-        out.append({"klic": "hranice", "druh": "pozor", "text": f"Je {-gain * 100:.0f} % pod nákupem a tvoje hranice byla {limit} %. Platí ještě tvůj důvod ke koupi?"})
+        out.append({"klic": "hranice", "druh": "pozor", "text": tx("Je {0:.0f} % pod nákupem a tvoje hranice byla {1} %. Platí ještě tvůj důvod ke koupi?", -gain * 100, limit)})
     order = {sc.GO: 2, sc.WAIT: 1, sc.NO: 0}
     # Po změně vzorců se závěry porovnávat nedají, rozdíl by nebyl změna firmy.
     if e.get("verze") == sc.VERSION and verdict_now in order and order[verdict_now] < order.get(e.get("zaver"), -1):
-        out.append({"klic": "zhorseni", "druh": "pozor", "text": f"Hodnocení se zhoršilo: „{e['zaver']}“ → „{verdict_now}“."})
+        out.append({"klic": "zhorseni", "druh": "pozor", "text": tx("Hodnocení se zhoršilo: „{0}“ → „{1}“.", tx(e['zaver']), tx(verdict_now))})
     if share is not None and share > MAX_SHARE:
-        out.append({"klic": "podil", "druh": "pozor", "text": f"Tvoří {share * 100:.0f} % všeho, co máš v akciích. Jedna špatná zpráva se na tobě pozná."})
-    if e["typ"] == "mam":
+        out.append({"klic": "podil", "druh": "pozor", "text": tx("Tvoří {0:.0f} % všeho, co máš v akciích. Jedna špatná zpráva se na tobě pozná.", share * 100)})
+    if e["typ"] == "mam" and czech_tax():
         left = (tax_free(e["datum"]) - today).days
         if 0 < left <= 120:
             d = date.fromisoformat(e["datum"])
-            out.append({"klic": "dan", "druh": "info", "text": f"Za {left} dní splní nákup z {d.day}. {d.month}. {d.year} tříletý daňový test. Prodej potom je bez daně."})
+            out.append({"klic": "dan", "druh": "info", "text": tx("Za {0} dní splní nákup z {1} tříletý daňový test. Prodej potom je bez daně.", left, date_text(d))})
     return out
 
 
@@ -122,7 +148,7 @@ def build(entries: list[dict], series: dict[str, pd.Series], world: pd.Series, f
         r["podil"] = share
         r["zaver_ted"] = verdicts.get(r["ticker"])
         r["upozorneni"] = [] if r["typ"] == "prodano" else watch(r, r["zisk"], r["zaver_ted"], share, today)
-        r["bez_dane_od"] = tax_free(r["datum"]).isoformat() if r["typ"] == "mam" else None
+        r["bez_dane_od"] = tax_free(r["datum"]).isoformat() if r["typ"] == "mam" and czech_tax() else None
     vol = risk({**series, "_svet": world}, {**values, "_svet": funds})
     by_theme: dict[str, float] = {}
     for t, v in values.items():
@@ -151,7 +177,7 @@ def before_buy(ticker: str, amount: float, series: dict[str, pd.Series], world: 
 
 
 def simulate(start: float, monthly: float, years: int, goal: float | None, mean: float, sd: float, n: int = 20000) -> dict:
-    """Vývoj v dnešních korunách (po inflaci). mean je průměrný roční složený výnos, sd roční kolísavost."""
+    """Vývoj v dnešních penězích (po inflaci). mean je průměrný roční složený výnos, sd roční kolísavost."""
     rng = np.random.default_rng(7)
     months = years * 12
     step = np.exp(rng.normal(math.log(1 + mean) / 12, sd / math.sqrt(12), (n, months)))

@@ -1,6 +1,7 @@
 """Stahování faktů. Co se nepodaří získat, se vrací jako chybějící, nikdy se nedomýšlí."""
 from __future__ import annotations
 
+from jazyk import about, tx
 import html
 import re
 import unicodedata
@@ -50,12 +51,12 @@ def prices(tickers: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     try:
         raw = yf.download(list(tickers), period="2y", progress=False, auto_adjust=True)
     except Exception as e:  # yfinance vyhazuje mnoho různých typů
-        raise SourceError("Yahoo Finance neodpovídá.") from e
+        raise SourceError(tx("Yahoo Finance neodpovídá.")) from e
     if raw is None or raw.empty or "Close" not in raw:
-        raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
+        raise SourceError(tx("Yahoo Finance nevrátilo žádné ceny."))
     out = clean_prices(raw["Close"])
     if out.empty:
-        raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
+        raise SourceError(tx("Yahoo Finance nevrátilo žádné ceny."))
     volume = raw["Volume"].reindex(columns=out.columns)
     volume.index = pd.DatetimeIndex(volume.index).tz_localize(None).normalize()
     return out, volume.sort_index()
@@ -68,18 +69,19 @@ def history(tickers: list[str], start: str) -> pd.DataFrame:
     try:
         raw = yf.download(list(tickers), start=start, progress=False, auto_adjust=True)
     except Exception as e:
-        raise SourceError("Yahoo Finance neodpovídá.") from e
+        raise SourceError(tx("Yahoo Finance neodpovídá.")) from e
     if raw is None or raw.empty or "Close" not in raw:
-        raise SourceError("Yahoo Finance nevrátilo žádné ceny.")
+        raise SourceError(tx("Yahoo Finance nevrátilo žádné ceny."))
     out = clean_prices(raw["Close"])
-    # Některé kurzy ke koruně Yahoo nevede vůbec nebo jen krátce (hongkongský a kanadský dolar), dopočítají se přes americký.
+    # Některé kurzy Yahoo nevede vůbec nebo jen krátce (třeba hongkongský dolar ke koruně), dopočítají se přes americký dolar.
     late = pd.Timestamp(start) + pd.Timedelta(days=15)
-    missing = [t for t in tickers if t.endswith("CZK=X") and t != "USDCZK=X" and (t not in out or out[t].first_valid_index() > late)]
-    if missing and "USDCZK=X" in out:
-        usd = yf.download([t[:3] + "=X" for t in missing], start=start, progress=False)["Close"]
+    missing = [t for t in tickers if re.fullmatch(r"[A-Z]{6}=X", t) and not t.startswith("USD") and (t not in out or out[t].first_valid_index() > late)]
+    if missing:
+        usd = yf.download(sorted({c + "=X" for t in missing for c in (t[:3], t[3:6]) if c != "USD"}), start=start, progress=False)["Close"]  # kolik měny je za jeden dolar
         for t in missing:
-            if t[:3] + "=X" in usd:
-                rate = out["USDCZK=X"] / usd[t[:3] + "=X"].reindex(out.index).ffill()
+            if t[:3] + "=X" in usd and (t[3:6] == "USD" or t[3:6] + "=X" in usd):
+                target = 1.0 if t[3:6] == "USD" else usd[t[3:6] + "=X"].reindex(out.index).ffill()
+                rate = target / usd[t[:3] + "=X"].reindex(out.index).ffill()
                 out[t] = out[t].combine_first(rate) if t in out else rate
     return out
 
@@ -132,9 +134,9 @@ def world_sectors() -> dict[str, float]:
     try:
         raw = yf.Ticker(BENCHMARK).funds_data.sector_weightings
     except Exception as e:  # yfinance vyhazuje mnoho různých typů
-        raise SourceError("Yahoo Finance nevrátilo složení světového fondu.") from e
+        raise SourceError(tx("Yahoo Finance nevrátilo složení světového fondu.")) from e
     if not raw:
-        raise SourceError("Yahoo Finance nevrátilo složení světového fondu.")
+        raise SourceError(tx("Yahoo Finance nevrátilo složení světového fondu."))
     return {{"realestate": "Real Estate"}.get(k, k.replace("_", " ").title()): float(v) for k, v in raw.items()}
 
 
@@ -145,9 +147,9 @@ def payouts(ticker: str, start: str) -> dict:
     try:
         h = yf.Ticker(ticker).history(start=start, auto_adjust=False, actions=True)
     except Exception as e:  # yfinance vyhazuje mnoho různých typů
-        raise SourceError("Yahoo Finance neodpovídá.") from e
+        raise SourceError(tx("Yahoo Finance neodpovídá.")) from e
     if h is None or h.empty or "Dividends" not in h:
-        raise SourceError("Yahoo Finance nevrátilo dividendy.")
+        raise SourceError(tx("Yahoo Finance nevrátilo dividendy."))
     h.index = pd.DatetimeIndex(h.index.date)
     return {"vyplaty": [(f"{d:%Y-%m-%d}", float(v)) for d, v in h["Dividends"].items() if v > 0], "ceny": h["Close"].dropna()}
 
@@ -171,7 +173,7 @@ def events(ticker: str) -> dict:
     paid, ok3 = part(lambda: [(f"{d:%Y-%m-%d}", float(v)) for d, v in t.dividends.tail(30).items()], [])
     filings, ok4 = part(lambda: _filings(t.sec_filings or []), [])
     if not (ok1 or ok2 or ok3):
-        raise SourceError("Yahoo Finance neodpovídá.")
+        raise SourceError(tx("Yahoo Finance neodpovídá."))
     value = lambda labels, c: next((float(quarters.loc[x, c]) for x in labels if x in quarters.index and pd.notna(quarters.loc[x, c])), None)
     when = [d for d in calendar.get("Earnings Date") or [] if d >= date.today()]
     ex = calendar.get("Ex-Dividend Date")
@@ -259,7 +261,7 @@ def fundamentals(tickers: list[str]) -> dict[str, dict]:
     older = {t: {**v, "starsi": True} for t, v in stored.items() if v.get("den", "") >= week}
     out = {t: saved.get(t) or new.get(t) or older.get(t) or partial.get(t, {}) for t in tickers}
     if not any(out.values()):
-        raise SourceError("Yahoo Finance nevrátilo údaje o firmách.")
+        raise SourceError(tx("Yahoo Finance nevrátilo údaje o firmách."))
     return out
 
 
@@ -278,7 +280,7 @@ def search(query: str) -> dict:
     import yfinance as yf
 
     q = plain(query)
-    out = [{"ticker": t, "nazev": n, "burza": "Praha"} for t, n in CZECH.items() if q in plain(n)]
+    out = [{"ticker": t, "nazev": n, "burza": tx("Praha")} for t, n in CZECH.items() if q in plain(n)]
     funds = 0
     for attempt in dict.fromkeys([q, q.split()[0]]):
         try:
@@ -286,7 +288,7 @@ def search(query: str) -> dict:
         except Exception as e:
             if out:
                 break
-            raise SourceError("Hledání na Yahoo Finance neodpovídá.") from e
+            raise SourceError(tx("Hledání na Yahoo Finance neodpovídá.")) from e
         funds += sum(x.get("quoteType") == "ETF" for x in quotes)
         out += [{"ticker": x["symbol"], "nazev": CZECH.get(x["symbol"]) or " ".join((x.get("longname") or x.get("shortname") or x["symbol"]).split()),
                  "burza": x.get("exchDisp", "")} for x in quotes if x.get("quoteType") == "EQUITY" and x.get("symbol")]
@@ -326,7 +328,7 @@ def pageviews(articles: list[str]) -> pd.DataFrame:
         time.sleep(0.3)
     got = {a: pd.Series(saved[a]["data"], dtype=float) for a in articles if saved.get(a, {}).get("data")}
     if not got:
-        raise SourceError("Wikipedie teď neodpovídá.")
+        raise SourceError(tx("Wikipedie teď neodpovídá."))
     out = pd.DataFrame(got)
     out.index = pd.to_datetime(out.index)
     return out.sort_index()
@@ -354,11 +356,11 @@ def parse_news(xml: bytes, limit: int = 8) -> list[dict]:
 
 
 def news(query: str) -> list[dict]:
-    """Nejdřív české zprávy, chybějící doplní anglické."""
+    """Zprávy v jazyce návštěvníka, chybějící doplní další vydání podle souboru jazyka."""
     out, failed = [], None
-    for lang in ("hl=cs&gl=CZ&ceid=CZ:cs", "hl=en-US&gl=US&ceid=US:en"):
+    for edition in about("zpravy"):
         try:
-            r = requests.get(f"https://news.google.com/rss/search?q={quote(query + ' when:30d')}&{lang}", headers=HEADERS, timeout=15)
+            r = requests.get(f"https://news.google.com/rss/search?q={quote(query + ' when:30d')}&{edition}", headers=HEADERS, timeout=15)
             r.raise_for_status()
             have = {n["titulek"] for n in out}
             out += [n for n in parse_news(r.content) if n["titulek"] not in have][: 6 - len(out)]
@@ -367,5 +369,5 @@ def news(query: str) -> list[dict]:
         if len(out) >= 6:
             break
     if failed and not out:
-        raise SourceError("Google News neodpovídá.") from failed
+        raise SourceError(tx("Google News neodpovídá.")) from failed
     return out

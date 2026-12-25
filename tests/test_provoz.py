@@ -1,4 +1,4 @@
-"""Provoz na internetu. S proměnnou KOMPAS_TEST_DB běží stejné testy i proti skutečnému Postgresu."""
+"""Provoz na internetu. S proměnnou NAYSAY_TEST_DB běží stejné testy i proti skutečnému Postgresu."""
 import json
 import os
 import subprocess
@@ -15,15 +15,15 @@ import server
 import storage
 
 CODE = "tajny-kod-spravce-1234567890"
-H = {"X-Kompas": "1"}
-DB = os.environ.get("KOMPAS_TEST_DB")
+H = {"X-Naysay": "1"}
+DB = os.environ.get("NAYSAY_TEST_DB")
 
 
 @pytest.fixture(params=["soubory", *(["postgres"] if DB else [])])
 def net(request, tmp_path, monkeypatch):
     monkeypatch.setenv("AKCIE_DATA", str(tmp_path))
-    monkeypatch.setenv("KOMPAS_SERVER", "1")
-    monkeypatch.setenv("KOMPAS_KOD", CODE)
+    monkeypatch.setenv("NAYSAY_SERVER", "1")
+    monkeypatch.setenv("NAYSAY_KOD", CODE)
     if request.param == "postgres":
         monkeypatch.setenv("DATABASE_URL", DB)
         with storage._pool().connection() as c:
@@ -144,9 +144,9 @@ def test_cookie_and_limits(net):
     assert codes[-1] == 429 and codes[0] == 400
 
 
-@pytest.mark.parametrize("missing", ["KOMPAS_KOD", "KOMPAS_ADRESA", "DATABASE_URL"])
+@pytest.mark.parametrize("missing", ["NAYSAY_KOD", "NAYSAY_ADRESA", "DATABASE_URL"])
 def test_server_refuses_unsafe_start(missing):
-    env = {**os.environ, "KOMPAS_SERVER": "1", "KOMPAS_KOD": CODE, "KOMPAS_ADRESA": "kompas.example", "DATABASE_URL": "postgresql://nikdo", "AKCIE_DEMO": "1"}
+    env = {**os.environ, "NAYSAY_SERVER": "1", "NAYSAY_KOD": CODE, "NAYSAY_ADRESA": "naysay.example", "DATABASE_URL": "postgresql://nikdo", "AKCIE_DEMO": "1"}
     env.pop(missing)
     env.pop("RENDER_EXTERNAL_HOSTNAME", None)
     r = subprocess.run([sys.executable, "-c", "import provoz; provoz.check()"], env=env, capture_output=True, text=True, cwd=Path(__file__).parent.parent)

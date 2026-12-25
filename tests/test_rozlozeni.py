@@ -97,4 +97,4 @@ def test_firm_details_fall_back_to_the_last_known(monkeypatch):
     monkeypatch.setattr(storage, "write", lambda n, v: saved.update(v))
     assert sources.fundamentals(["C"])["C"]["starsi"] and "C" not in saved  # bez oboru se neukládá na celý den
     assert out["A"]["currency"] == "GBp" and out["A"]["starsi"] and out["B"] == {}
-    assert server.portfolio.currency_of("RIO.L") == "GBp" and "GBPCZK=X" in server.portfolio.FX and "GBpCZK=X" not in server.portfolio.FX
+    assert server.portfolio.currency_of("RIO.L") == "GBp" and "GBPCZK=X" in server.portfolio.fx_pairs() and "GBpCZK=X" not in server.portfolio.fx_pairs()

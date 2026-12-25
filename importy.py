@@ -1,6 +1,7 @@
 """Načtení nákupů z brokera. XTB jen ze souboru (rozhraní pro cizí aplikace zrušilo v březnu 2025), Trading 212 ze souboru i napřímo."""
 from __future__ import annotations
 
+from jazyk import tx
 import csv
 import hashlib
 import io
@@ -82,7 +83,7 @@ def _excel(raw: bytes) -> list[list[list]]:
         book = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
         return [[list(r) for r in s.iter_rows(values_only=True, max_row=min(s.max_row, MAX_ROWS))] for s in book.worksheets]
     except Exception as e:  # knihovna vyhazuje podle druhu poškození různé typy
-        raise ImportFailed("Excel se nepodařilo otevřít. Stáhni ho od brokera znovu a nahraj bez úprav.") from e
+        raise ImportFailed(tx("Excel se nepodařilo otevřít. Stáhni ho od brokera znovu a nahraj bez úprav.")) from e
 
 
 def _text(raw: bytes) -> list[list]:
@@ -93,27 +94,27 @@ def _text(raw: bytes) -> list[list]:
         except UnicodeDecodeError:
             continue
     else:
-        raise ImportFailed("Tenhle soubor neumím přečíst. Nahraj výpis od brokera ve formátu Excel nebo CSV.")
+        raise ImportFailed(tx("Tenhle soubor neumím přečíst. Nahraj výpis od brokera ve formátu Excel nebo CSV."))
     top = text[:4000]
     sep = max(";,\t", key=top.count)
     try:
         return [r for r, _ in zip(csv.reader(io.StringIO(text), delimiter=sep), range(MAX_ROWS))]
     except csv.Error as e:
-        raise ImportFailed("Soubor je poškozený. Stáhni ho od brokera znovu a nahraj bez úprav.") from e
+        raise ImportFailed(tx("Soubor je poškozený. Stáhni ho od brokera znovu a nahraj bez úprav.")) from e
 
 
 def tables(raw: bytes, name: str = "") -> list[tuple[str, list[list]]]:
     """Všechny tabulky v souboru. XTB dává nový výpis zabalený v ZIPu."""
     if len(raw) > MAX_FILE:
-        raise ImportFailed("Soubor je moc velký. Výpis od brokera mívá nejvýš pár megabajtů.")
+        raise ImportFailed(tx("Soubor je moc velký. Výpis od brokera mívá nejvýš pár megabajtů."))
     if raw[:5] == b"%PDF-":
-        raise ImportFailed("PDF číst neumím. Stáhni u brokera výpis ve formátu Excel nebo CSV.")
+        raise ImportFailed(tx("PDF číst neumím. Stáhni u brokera výpis ve formátu Excel nebo CSV."))
     if raw[:4] != b"PK\x03\x04":
         return [(name, _text(raw))]
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED:
-                raise ImportFailed("Soubor je po rozbalení moc velký.")
+                raise ImportFailed(tx("Soubor je po rozbalení moc velký."))
             if "[Content_Types].xml" in z.namelist():
                 return [(name, t) for t in _excel(raw)]
             out = []
@@ -124,7 +125,7 @@ def tables(raw: bytes, name: str = "") -> list[tuple[str, list[list]]]:
                     out += [(short, t) for t in _excel(inner)] if inner[:4] == b"PK\x03\x04" else [(short, _text(inner))]
             return out
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as e:
-        raise ImportFailed("Soubor je poškozený nebo zaheslovaný. Stáhni ho od brokera znovu.") from e
+        raise ImportFailed(tx("Soubor je poškozený nebo zaheslovaný. Stáhni ho od brokera znovu.")) from e
 
 
 def _header(rows: list[list], need: set[str], any_of: set[str]) -> tuple[int, dict[str, int]] | None:
@@ -183,7 +184,7 @@ def _t212(rows: list[list], at: int, col: dict[str, int]) -> tuple[list[dict], i
     cell = lambda r, n: r[col[n]] if n in col and col[n] < len(r) else None
     total = next((c for c in col if re.fullmatch(r"total( \([a-z]{3}\))?", c)), None)
     if total is None:
-        raise ImportFailed("Ve výpisu chybí sloupec Total s celkovou částkou. Stáhni ho z Trading 212 znovu a nahraj bez úprav.")
+        raise ImportFailed(tx("Ve výpisu chybí sloupec Total s celkovou částkou. Stáhni ho z Trading 212 znovu a nahraj bez úprav."))
     out, skipped, seen = [], 0, {}
     for r in rows[at + 1:]:
         action = _norm(cell(r, "action"))
@@ -220,10 +221,10 @@ def read(raw: bytes, name: str = "", currency: str | None = None) -> tuple[str, 
             continue
         found, skipped = found + got, skipped + s
     if not broker:
-        raise ImportFailed("Ve výpisu chybí hotovostní operace (Cash Operations). V XTB otevři Historii účtu, záložku Peněžní operace, a vyexportuj ji." if other else
-                           "V souboru jsem nenašel výpis z XTB ani z Trading 212. Nahraj ho tak, jak ho broker stáhl, bez úprav.")
+        raise ImportFailed(tx("Ve výpisu chybí hotovostní operace (Cash Operations). V XTB otevři Historii účtu, záložku Peněžní operace, a vyexportuj ji.") if other else
+                           tx("V souboru jsem nenašel výpis z XTB ani z Trading 212. Nahraj ho tak, jak ho broker stáhl, bez úprav."))
     if not found:
-        raise ImportFailed("Ve výpisu není žádný nákup ani prodej akcií. Zkontroluj, že je v něm celé období.")
+        raise ImportFailed(tx("Ve výpisu není žádný nákup ani prodej akcií. Zkontroluj, že je v něm celé období."))
     return broker, found, skipped
 
 
@@ -237,21 +238,21 @@ def trading212(key: str, secret: str, get=None, sleep=time.sleep, patience: floa
         try:
             r = get("https://live.trading212.com/api/v0/equity/history/orders", params=params, auth=(key, secret), timeout=30, allow_redirects=False)
         except requests.RequestException as e:
-            raise ImportFailed("Trading 212 neodpovídá. Zkontroluj připojení a zkus to za chvíli.") from e
+            raise ImportFailed(tx("Trading 212 neodpovídá. Zkontroluj připojení a zkus to za chvíli.")) from e
         if r.status_code == 429:
             reset = r.headers.get("x-ratelimit-reset", "")
             pause = min(65.0, max(2.0, float(reset) - time.time() + 1)) if reset.isdigit() else 15.0
             waited += pause
             if waited > patience:
-                raise ImportFailed("Trading 212 mě brzdí a historie je dlouhá. Nahraj ji radši jako soubor CSV.")
+                raise ImportFailed(tx("Trading 212 mě brzdí a historie je dlouhá. Nahraj ji radši jako soubor CSV."))
             sleep(pause)
             continue
         if r.status_code == 401:
-            raise ImportFailed("Trading 212 klíč nepřijal. Zkontroluj, že jsi vložil klíč i tajnou část a že jsou z ostrého účtu, ne z cvičného.")
+            raise ImportFailed(tx("Trading 212 klíč nepřijal. Zkontroluj, že jsi vložil klíč i tajnou část a že jsou z ostrého účtu, ne z cvičného."))
         if r.status_code == 403:
-            raise ImportFailed("Klíči chybí oprávnění ke čtení historie. V Trading 212 vytvoř nový a zaškrtni History a History – Orders.")
+            raise ImportFailed(tx("Klíči chybí oprávnění ke čtení historie. V Trading 212 vytvoř nový a zaškrtni History a History – Orders."))
         if r.status_code != 200:
-            raise ImportFailed(f"Trading 212 vrátil chybu {r.status_code}. Zkus to později.")
+            raise ImportFailed(tx("Trading 212 vrátil chybu {0}. Zkus to později.", r.status_code))
         try:
             page = r.json()
             for item in page.get("items") or []:
@@ -263,7 +264,7 @@ def trading212(key: str, secret: str, get=None, sleep=time.sleep, patience: floa
             # Z odkazu na další stránku beru jen značku, adresu nikdy, aby klíč nemohl odejít jinam.
             cursor = (parse_qs(urlsplit(page.get("nextPagePath") or "").query).get("cursor") or [None])[0]
         except (ValueError, AttributeError, KeyError, TypeError) as e:
-            raise ImportFailed("Trading 212 poslal odpověď, které nerozumím. Nahraj historii jako soubor CSV.") from e
+            raise ImportFailed(tx("Trading 212 poslal odpověď, které nerozumím. Nahraj historii jako soubor CSV.")) from e
         if not cursor or cursor in seen:
             return out, skipped
         seen.add(cursor)
@@ -351,11 +352,11 @@ def lots(ops: list[dict]) -> tuple[list[dict], bool]:
     return now + done, missing
 
 
-def price_fits(ops: list[dict], czk: pd.Series) -> bool | None:
+def price_fits(ops: list[dict], own: pd.Series) -> bool | None:
     """Pojistka proti záměně firem: zaplacená cena za kus musí zhruba sedět s cenou na burze. Starší ceny jsou nižší o dividendy."""
     ratios = []
     for o in ops:
-        s = czk.loc[: pd.Timestamp(o["cas"][:10])]
+        s = own.loc[: pd.Timestamp(o["cas"][:10])]
         if len(s) and s.iloc[-1] > 0 and o["kc"]:
             ratios.append(s.iloc[-1] / (o["kc"] / o["kusy"]))
     return 0.5 < float(pd.Series(ratios).median()) < 1.3 if ratios else None
@@ -372,8 +373,8 @@ def plan(ops: list[dict], chosen: dict[str, str], feed, check: bool = True) -> l
     options = {g: [chosen[g]] if g in chosen else candidates(x[-1], feed.by_isin) for g, x in groups.items()}
     # Nejdřív jen první možnost, další až když nesedí. Šetří to dotazy.
     listed: dict[str, dict] = feed.listing(sorted({o[0] for o in options.values() if o}), start)
-    pairs = lambda: sorted({p for p in (portfolio.pair(c) for c in {*(o["mena"] for o in ops), *(v["mena"] for v in listed.values())}) if p} | {"USDCZK=X"})
-    fx = feed.history(pairs(), start)
+    pairs = lambda: sorted({p for p in (portfolio.pair(c) for c in {*(o["mena"] for o in ops), *(v["mena"] for v in listed.values())}) if p} | set(filter(None, [portfolio.pair("USD")])))
+    fx = feed.history(pairs(), start) if pairs() else pd.DataFrame()
 
     def try_one(g: str, t: str):
         nonlocal fx
@@ -381,11 +382,11 @@ def plan(ops: list[dict], chosen: dict[str, str], feed, check: bool = True) -> l
             return None
         need = portfolio.pair(listed[t]["mena"])
         if need and need not in fx:
-            fx = fx.join(feed.history([need, "USDCZK=X"], start)[[need]], how="outer") if need not in tried_fx else fx
+            fx = fx.join(feed.history([need], start)[[need]], how="outer") if need not in tried_fx else fx
             tried_fx.add(need)
-        czk = portfolio.in_czk(pd.concat([listed[t]["ceny"].rename(t), fx], axis=1).sort_index(), t, listed[t]["mena"])
+        own = portfolio.in_base(pd.concat([listed[t]["ceny"].rename(t), fx], axis=1).sort_index(), t, listed[t]["mena"])
         mine = adjusted(paid[g], listed[t]["splity"])
-        return mine, czk, price_fits(mine, czk)
+        return mine, own, price_fits(mine, own)
 
     tried_fx: set[str] = set()
     paid = {}
@@ -396,7 +397,7 @@ def plan(ops: list[dict], chosen: dict[str, str], feed, check: bool = True) -> l
             rate = 1.0 if pair is None else None if pair not in fx else fx[pair].dropna().loc[: pd.Timestamp(o["cas"][:10])]
             rate = rate if rate is None or isinstance(rate, float) else float(rate.iloc[-1]) if len(rate) else None
             if rate is None:
-                raise ImportFailed(f"Pro měnu {o['mena']} nemám kurz ke koruně.")
+                raise ImportFailed(tx("Pro měnu {0} nemám kurz.", o['mena']))
             rows.append({**o, "kc": o["castka"] * rate})
         paid[g] = rows
     out = []
@@ -417,11 +418,11 @@ def plan(ops: list[dict], chosen: dict[str, str], feed, check: bool = True) -> l
             parts, missing = lots(paid[g])
             out.append({**base, "ticker": None, "druh": None, "casti": parts, "chybi_nakup": missing, "nesedi": False, "hodnota": None})
             continue
-        t, mine, czk, fits = best
+        t, mine, own, fits = best
         parts, missing = lots(mine)
         units = sum(p["kusy"] for p in parts if not p["prodej"])
         out.append({**base, "ticker": t, "nazev": listed[t]["nazev"] or base["nazev"], "druh": "fond" if listed[t]["druh"] in ("ETF", "MUTUALFUND") else "firma", "casti": parts, "chybi_nakup": missing,
-                    "nesedi": check and fits is False, "hodnota": units * float(czk.iloc[-1]) if len(czk) else None})
+                    "nesedi": check and fits is False, "hodnota": units * float(own.iloc[-1]) if len(own) else None})
     return sorted(out, key=lambda r: -sum(p["castka"] for p in r["casti"] if not p["prodej"]))
 
 
@@ -431,17 +432,18 @@ def _key(link: dict) -> tuple:
     return link["nakup"], link.get("prodej")
 
 
-def twin(part: dict, ticker: str, journal: list[dict]) -> dict | None:
-    """Nákup, který už má člověk zapsaný ručně: stejná firma, skoro stejný den a částka."""
+def twin(part: dict, ticker: str, journal: list[dict], amounts: dict[str, float]) -> dict | None:
+    """Nákup, který už má člověk zapsaný ručně: stejná firma, skoro stejný den a částka.
+    `amounts` jsou částky deníku převedené do měny, ve které se právě počítá."""
     for e in journal:
         if e.get("zdroj") or e["ticker"] != ticker or e["typ"] not in ("mam", "prodano") or not e.get("castka"):
             continue
-        if abs((date.fromisoformat(e["datum"]) - date.fromisoformat(part["datum"])).days) <= 5 and abs(e["castka"] / part["castka"] - 1) <= 0.1:
+        if abs((date.fromisoformat(e["datum"]) - date.fromisoformat(part["datum"])).days) <= 5 and abs(amounts.get(e["id"], e["castka"]) / part["castka"] - 1) <= 0.1:
             return e
     return None
 
 
-def write_down(journal: list[dict], firms: list[dict], deleted: list, theme_of) -> tuple[list[dict], int]:
+def write_down(journal: list[dict], firms: list[dict], deleted: list, theme_of, currency: str = "CZK", amounts: dict[str, float] | None = None) -> tuple[list[dict], int]:
     """Nový deník a počet přidaných nákupů. Důvody, hranice i ruční zápisy zůstávají, smazané se nevrací."""
     gone = {tuple(d) for d in deleted}
     touched = {p["nakup"] for f in firms for p in f["casti"]}
@@ -453,14 +455,14 @@ def write_down(journal: list[dict], firms: list[dict], deleted: list, theme_of) 
             if _key(link) in gone:
                 continue
             old = mine.get(_key(link))
-            if not old and (old := twin(p, f["ticker"], rest)):
+            if not old and (old := twin(p, f["ticker"], rest, amounts or {})):
                 rest = [e for e in rest if e is not old]
             parent = old or next((e for e in mine.values() if e["zdroj"]["nakup"] == p["nakup"]), None)
             added += parent is None
             keep = {k: parent[k] for k in ("horizont", "zaver", "verze", "duvod", "hranice") if parent and k in parent}
             sold = p["prodano"] or (old.get("prodano") if old and old["typ"] == "prodano" else None)
             made.append({"id": old["id"] if old else uuid.uuid4().hex, "horizont": LONG, "zaver": None, "verze": None, "duvod": "", "hranice": None, **keep, "ticker": f["ticker"],
-                         "nazev": f["nazev"], "tema": theme_of(f["ticker"]), "typ": "prodano" if sold else "mam", "datum": p["datum"], "castka": round(p["castka"], 2), "kusy": p["kusy"], "zdroj": link,
+                         "nazev": f["nazev"], "tema": theme_of(f["ticker"]), "typ": "prodano" if sold else "mam", "datum": p["datum"], "castka": round(p["castka"], 2), "mena": currency, "kusy": p["kusy"], "zdroj": link,
                          **({"prodano": sold} if sold else {})})
     held = {e["ticker"] for e in made if e["typ"] == "mam"}
     return [e for e in rest if not (e["typ"] == "sleduji" and e["ticker"] in held)] + made, added

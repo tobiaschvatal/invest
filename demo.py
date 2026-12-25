@@ -1,4 +1,5 @@
 """Simulovaná data pro vyzkoušení bez internetu. S realitou nemají nic společného."""
+from jazyk import tx
 import zlib
 from datetime import date
 
@@ -21,7 +22,7 @@ def prices(tickers):
 
 def history(tickers, start):
     days = pd.bdate_range(start, date.today())
-    px = {t: (23 + np.cumsum(_rng(t).normal(0, 0.02, len(days)))) if t.endswith("=X") else
+    px = {t: ((23 if t.endswith("CZK=X") else 1) * (1 + np.cumsum(_rng(t).normal(0, 0.0009, len(days))))) if t.endswith("=X") else
           100 * np.exp(np.cumsum(_rng(t).normal(0.0003, 0.012, len(days)))) for t in tickers}
     return pd.DataFrame(px, index=days)
 
@@ -53,11 +54,11 @@ def pageviews(articles):
 
 
 def news(query):
-    return [{"titulek": f"Ukázková zpráva {i} k dotazu {query}", "zdroj": "Simulace", "url": "https://example.com", "datum": date.today()} for i in (1, 2, 3)]
+    return [{"titulek": tx("Ukázková zpráva {0} k dotazu {1}", i, query), "zdroj": tx("Simulace"), "url": "https://example.com", "datum": date.today()} for i in (1, 2, 3)]
 
 
 def search(query):
-    return {"firmy": [{"ticker": query.upper()[:10], "nazev": f"Ukázková firma {query}", "burza": "Simulace"}], "fond": False}
+    return {"firmy": [{"ticker": query.upper()[:10], "nazev": tx("Ukázková firma {0}", query), "burza": tx("Simulace")}], "fond": False}
 
 
 def listing(tickers, start):

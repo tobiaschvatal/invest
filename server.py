@@ -1,6 +1,8 @@
 """Webový server aplikace. Spuštění: python server.py"""
 from __future__ import annotations
 
+import jazyk
+from jazyk import tx
 import json
 import logging
 import math
@@ -11,7 +13,7 @@ import threading
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -93,11 +95,11 @@ class Cache:
 
 
 cache = Cache()
-app = FastAPI(title="Kompas", docs_url=None, redoc_url=None)
+app = FastAPI(title="Naysay", docs_url=None, redoc_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=provoz.hosts())
-COOKIE = "__Host-kompas" if provoz.on() else "kompas"  # předponu prohlížeč přijme jen přes šifrované spojení
-OPEN = {"/api/ucet", "/api/registrace", "/api/prihlaseni", "/api/odhlaseni", "/api/obnova", "/api/zdravi"}  # na serveru jde bez přihlášení jen tohle
+COOKIE = "__Host-naysay" if provoz.on() else "naysay"  # předponu prohlížeč přijme jen přes šifrované spojení
+OPEN = {"/api/ucet", "/api/registrace", "/api/prihlaseni", "/api/odhlaseni", "/api/obnova", "/api/zdravi", "/api/jazyky"}  # na serveru jde bez přihlášení jen tohle
 MAX_JSON = 200_000
 
 
@@ -110,7 +112,7 @@ def maybe_user(request: Request) -> dict | None:
 def need_user(request: Request) -> dict:
     user = maybe_user(request)
     if not user:
-        raise HTTPException(401, "Nejdřív se přihlas.")
+        raise HTTPException(401, tx("Nejdřív se přihlas."))
     return user
 
 
@@ -124,9 +126,10 @@ def uid(user: dict | None) -> str | None:
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    jazyk.choose(request.headers.get("x-jazyk"), request.headers.get("x-mena"))
     # Vlastní hlavičku cizí web bez povolení nepošle, takže nemůže utrácet AI kredit ani měnit deník.
-    if request.method not in ("GET", "HEAD") and request.headers.get("x-kompas") != "1":
-        return JSONResponse({"detail": "Neplatný požadavek."}, 403)
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-naysay") != "1":
+        return JSONResponse({"detail": tx("Neplatný požadavek.")}, 403)
     refused = await server_guard(request) if provoz.on() else None
     response = refused or await call_next(request)
     response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
@@ -150,9 +153,9 @@ def address(request: Request) -> str:
 async def server_guard(request: Request) -> JSONResponse | None:
     """Na internetu: bez přihlášení se nedostaneš k datům, a kdo toho chce moc, chvíli počká."""
     path = request.url.path
-    if not path.startswith("/api/") or path == "/api/zdravi":
+    if not path.startswith("/api/") or path in ("/api/zdravi", "/api/jazyky"):
         return None
-    wait = JSONResponse({"detail": "Moc požadavků najednou. Zkus to za chvíli."}, 429)
+    wait = JSONResponse({"detail": tx("Moc požadavků najednou. Zkus to za chvíli.")}, 429)
     if not provoz.limiter.ok(("adresa", address(request)), 300, 60):
         return wait
     if path in ("/api/registrace", "/api/prihlaseni", "/api/obnova") and not provoz.limiter.ok(("vstup", address(request)), 30, 900):
@@ -160,12 +163,12 @@ async def server_guard(request: Request) -> JSONResponse | None:
     if request.method not in ("GET", "HEAD") and path != "/api/import/soubor":
         size = request.headers.get("content-length", "")
         if request.headers.get("transfer-encoding") or size and (not size.isdigit() or int(size) > MAX_JSON):
-            return JSONResponse({"detail": "Požadavek je moc velký."}, 413)
+            return JSONResponse({"detail": tx("Požadavek je moc velký.")}, 413)
     user = await run_in_threadpool(maybe_user, request)
     if path in OPEN:
         return None
     if not user:
-        return JSONResponse({"detail": "Nejdřív se přihlas."}, 401)
+        return JSONResponse({"detail": tx("Nejdřív se přihlas.")}, 401)
     if not provoz.limiter.ok(("ucet", user["id"]), 200, 60) or path.startswith("/api/import/") and not provoz.limiter.ok(("import", user["id"]), 60, 3600):
         return wait
     return None
@@ -173,7 +176,7 @@ async def server_guard(request: Request) -> JSONResponse | None:
 
 @app.exception_handler(sources.SourceError)
 def source_failed(_, e):
-    return JSONResponse({"detail": f"{e} Zkontroluj připojení a zkus to znovu."}, 503)
+    return JSONResponse({"detail": tx("{0} Zkontroluj připojení a zkus to znovu.", e)}, 503)
 
 
 @app.exception_handler(research.ResearchError)
@@ -188,17 +191,17 @@ def load_prices(extra: str | None = None):
     if extra and extra not in px:
         (px, _), at = cache.get(("cena", extra), 1800, lambda: feed.prices([extra, BENCHMARK]))
         if extra not in px:
-            raise HTTPException(404, f"Ticker {extra} jsem na Yahoo Finance nenašel.")
+            raise HTTPException(404, tx("Ticker {0} jsem na Yahoo Finance nenašel.", extra))
     return px, at
 
 
-def crowns(px, info=None):
-    """Všechny ceny v korunách, aby se daly porovnat mezi sebou i se světovým trhem."""
+def in_own_currency(px, info=None):
+    """Všechny ceny v měně člověka, aby se daly porovnat mezi sebou i se světovým trhem."""
     start = (px.index[0] - pd.Timedelta(days=10)).date().isoformat()
-    fx, _ = cache.get("kurzy", 21600, lambda: feed.history(portfolio.FX, start))
+    fx, _ = cache.get(("kurzy", jazyk.base()), 21600, lambda: feed.history(portfolio.fx_pairs(), start))
     both = px.join(fx[[x for x in fx if x not in px]], how="left")
     both[list(fx)] = both[list(fx)].ffill()
-    return pd.DataFrame({t: portfolio.in_czk(both, t, portfolio.currency_of(t, (info or {}).get(t))) for t in px}).reindex(px.index)
+    return pd.DataFrame({t: portfolio.in_base(both, t, portfolio.currency_of(t, (info or {}).get(t))) for t in px}).reindex(px.index)
 
 
 def load_info(tickers):
@@ -218,7 +221,7 @@ def load_attention():
 
 def load_news(query):
     try:
-        items, at = cache.get(("zpravy", query), 1800, lambda: feed.news(query))
+        items, at = cache.get(("zpravy", jazyk.lang(), query), 1800, lambda: feed.news(query))
         return {"zpravy": items, "stazeno": iso(at)}
     except sources.SourceError as e:
         return {"zpravy": [], "stazeno": None, "chyba": str(e)}
@@ -240,10 +243,19 @@ def clean(x):
     return None if isinstance(x, float) and not math.isfinite(x) else x
 
 
+def in_lang(key: str) -> str:
+    """Rešerše se ukládá v jazyce, ve kterém vznikla."""
+    return key if jazyk.lang() == "cs" else f"{key}:{jazyk.lang()}"
+
+
+def research_of(user: dict | None, key: str) -> dict | None:
+    return storage.research(uid(user), in_lang(key))
+
+
 def theme_states() -> tuple[dict[str, dict], dict]:
     """Stav všech témat. Zájem se u všech měří stejně, aby se dala na mapě srovnat."""
     (px, volume), _ = cache.get("ceny", 1800, lambda: feed.prices([*all_tickers(), BENCHMARK]))
-    kc = crowns(px)
+    kc = in_own_currency(px)
     views, _ = load_attention()
     measured = {k: sc.attention(views[cols]) if (cols := [a for a in th["wiki"] if a in views]) else (None, None) for k, th in THEMES.items()}
     source = {"zdroj": "wikipedie", "k": views.index[-1].date().isoformat() if len(views) else None}
@@ -256,9 +268,9 @@ def theme_states() -> tuple[dict[str, dict], dict]:
         att, weekly = measured[key]
         price = sc.basket_relative(kc, [t for t, _, _ in th["firmy"]], BENCHMARK)
         ph = sc.phase(att, price)
-        out[key] = {"id": key, "nazev": th["nazev"], "zkratka": th["zkratka"], "popis": th["popis"], "zajem": att, "cena": price, "faze": ph,
-                    "faze_nazev": sc.PHASES[ph][0] if ph else "Málo údajů",
-                    "faze_popis": sc.PHASES[ph][1] if ph else "Chybí data o zájmu nebo cenách.", "rada": series(weekly, 0)}
+        out[key] = {"id": key, "nazev": tx(th["nazev"]), "zkratka": tx(th["zkratka"]), "popis": tx(th["popis"]), "zajem": att, "cena": price, "faze": ph,
+                    "faze_nazev": tx(sc.PHASES[ph][0] if ph else "Málo údajů"),
+                    "faze_popis": tx(sc.PHASES[ph][1] if ph else "Chybí data o zájmu nebo cenách."), "rada": series(weekly, 0)}
     return out, source
 
 
@@ -274,8 +286,8 @@ def firm_row(ticker, theme, px, info, ph):
     i = info.get(ticker, {})
     return {
         "ticker": ticker, "nazev": firm_name(ticker) if theme else sources.CZECH.get(ticker) or " ".join(i.get("longName", i.get("shortName", ticker)).split()),
-        "tema": theme, "tema_nazev": THEMES[theme]["nazev"] if theme else None, "vazba": sc.LINK_TEXT.get(link),
-        "znamky": [{"id": k, "nazev": n, "body": g[k], "slovo": sc.word(g[k], k)} for k, n in sc.GRADES.items()],
+        "tema": theme, "tema_nazev": tx(THEMES[theme]["nazev"]) if theme else None, "vazba": tx(sc.LINK_TEXT.get(link)),
+        "znamky": [{"id": k, "nazev": tx(n), "body": g[k], "slovo": sc.word(g[k], k)} for k, n in sc.GRADES.items()],
         "zavery": {h: dict(zip(("zaver", "body"), sc.verdict(g, ph, h, bool(theme)))) | {"proc": sc.explain(g, ph, h, bool(theme))} for h in sc.HORIZONS},
         "zmena_3m": sc.change(px[ticker], 63) if ticker in px else None,
     }, g, m
@@ -295,7 +307,7 @@ def overview(user: Visitor):
     order = {"rozjizdi": 0, "horke": 1, "pada": 4, "napred": 2, "klid": 3, None: 5}
     rows = sorted(states.values(), key=lambda r: (order[r["faze"]], -(r["zajem"] or 0)))
     return clean({"temata": rows, "meta": {**price_meta(px, at), "zajem": source},
-                  "objevy": storage.research(uid(user), "objevy"), "hranice": {"zajem": sc.ATT_LIMIT, "cena": sc.PRICE_LIMIT, "pad": sc.FALL_LIMIT}})
+                  "objevy": research_of(user, "objevy"), "hranice": {"zajem": sc.ATT_LIMIT, "cena": sc.PRICE_LIMIT, "pad": sc.FALL_LIMIT}})
 
 
 @app.get("/api/firmy")
@@ -304,10 +316,13 @@ def firms():
     states, _ = theme_states()
     info, iat = load_info(all_tickers())
     phases = {k: v["faze"] for k, v in states.items()}
-    kc = crowns(px, info)
+    kc = in_own_currency(px, info)
     rows = [firm_row(t, th := main_theme(t), kc, info, phases[th])[0] for t in all_tickers() if t in px]
-    if not DEMO:
-        storage.save_snapshot(sc.VERSION, {r["ticker"]: {h: z["zaver"] for h, z in r["zavery"].items()} for r in rows})
+    if not DEMO and storage.snapshot_due():
+        with jazyk.using("CZK"):  # ukládá se vždy ve stejné měně, ať přijde kdokoli
+            same = in_own_currency(px, info)
+            kept = {t: firm_row(t, th := main_theme(t), same, info, phases[th])[0]["zavery"] for t in all_tickers() if t in px}
+        storage.save_snapshot(sc.VERSION, {t: {h: z["zaver"] for h, z in v.items()} for t, v in kept.items()})
     return clean({"firmy": rows, "horizonty": list(sc.HORIZONS), "chybi": [t for t in all_tickers() if t not in px],
                   "meta": {**price_meta(px, at), "firmy_stazeno": iso(iat)}})
 
@@ -315,7 +330,7 @@ def firms():
 @app.get("/api/tema/{key}")
 def theme(key: str, user: Visitor):
     if key not in THEMES:
-        raise HTTPException(404, "Takové téma neznám.")
+        raise HTTPException(404, tx("Takové téma neznám."))
     px, at = load_prices()
     states, source = theme_states()
     info, _ = load_info(all_tickers())
@@ -326,9 +341,9 @@ def theme(key: str, user: Visitor):
         p = px[tickers].loc[st["rada"][0][0]:].dropna(axis=1, how="any")
         if len(p) and p.shape[1]:
             basket = (p / p.iloc[0]).mean(axis=1).iloc[::5] * 100
-    return clean({**st, "rada_cena": series(basket, 0), "firmy": [firm_row(t, key, crowns(px, info), info, st["faze"])[0] for t in tickers],
+    return clean({**st, "rada_cena": series(basket, 0), "firmy": [firm_row(t, key, in_own_currency(px, info), info, st["faze"])[0] for t in tickers],
                   "horizonty": list(sc.HORIZONS), **load_news(THEMES[key]["dotaz"]), "meta": {**price_meta(px, at), "zajem": source},
-                  "reserse": storage.research(uid(user), f"tema:{key}")})
+                  "reserse": research_of(user, f"tema:{key}")})
 
 
 @app.get("/api/hledat")
@@ -336,10 +351,10 @@ def search(q: str):
     q = q.strip()[:60]
     if len(q) < 2:
         return {"firmy": []}
-    local = [{"ticker": t, "nazev": firm_name(t), "burza": THEMES[main_theme(t)]["nazev"]} for t in all_tickers()
+    local = [{"ticker": t, "nazev": firm_name(t), "burza": tx(THEMES[main_theme(t)]["nazev"])} for t in all_tickers()
              if sources.plain(q) in sources.plain(firm_name(t)) or t.lower().startswith(q.lower())]
     try:
-        found, _ = cache.get(("hledat", q.lower()), 86400, lambda: feed.search(q))
+        found, _ = cache.get(("hledat", jazyk.lang(), q.lower()), 86400, lambda: feed.search(q))
     except sources.SourceError:
         if not local:
             raise
@@ -351,7 +366,7 @@ def search(q: str):
 def firm_data(ticker, theme_key):
     ticker = ticker.upper()
     if not TICKER.match(ticker):
-        raise HTTPException(400, "Ticker obsahuje nepovolené znaky.")
+        raise HTTPException(400, tx("Ticker obsahuje nepovolené znaky."))
     px, at = load_prices(ticker)
     theme_key = theme_key if link_of(ticker, theme_key) else main_theme(ticker)
     ph = None
@@ -361,7 +376,7 @@ def firm_data(ticker, theme_key):
     if ticker not in all_tickers():
         own, iat = load_info([ticker])
         info = {**info, **own}
-    kc = crowns(px, info)
+    kc = in_own_currency(px, info)
     row, g, m = firm_row(ticker, theme_key, kc, info, ph)
     return ticker, px, at, info.get(ticker, {}), iat, row, g, ph, m, kc
 
@@ -373,17 +388,17 @@ def firm(ticker: str, user: Visitor, tema: str | None = None):
     pro, con = sc.reasons(ticker, kc, BENCHMARK, m, g, ph)
     return clean({
         **row, "pro": pro, "proti": con, "cena": float(s.iloc[-1]), "mena": info.get("currency"),
-        "faze_nazev": sc.PHASES[ph][0] if ph else None,
+        "faze_nazev": tx(sc.PHASES[ph][0]) if ph else None,
         "rada": series(s.iloc[-252:]),
         "rozpeti": {h: sc.price_range(s, d) for h, d in sc.HORIZONS.items()},
         "rozpeti_kc": {h: sc.price_range(kc[ticker], d) if sc.traded(s) else None for h, d in sc.HORIZONS.items()},
         "vzorek": {"firem": SAMPLE["firem"], "den": SAMPLE["den"]},
         "horizonty": list(sc.HORIZONS), "vahy": sc.WEIGHTS, "kolisavost": sc.volatility(kc[ticker]) if sc.traded(s) else None,
         "propad": sc.drawdown(kc[ticker]) if sc.traded(s) else None, "zmena_1r": sc.change(s, 252),
-        "cisla": {k: sc.num(info.get(k)) for k in ("marketCap", "forwardPE", "revenueGrowth", "operatingMargins")}, "metriky": m,
+        "cisla": {k: sc.num(info.get(k)) for k in ("marketCap", "forwardPE", "revenueGrowth", "operatingMargins")}, "metriky": {**m, "testy": {tx(k): v for k, v in m["testy"].items()}},
         "momentum": sc.momentum(kc, ticker, BENCHMARK),
-        **load_news(f'"{row["nazev"]}" akcie OR stock'),
-        "meta": {**price_meta(s.to_frame(), at), "firmy_stazeno": iso(iat)}, "reserse": storage.research(uid(user), f"firma:{ticker}")})
+        **load_news(f'"{row["nazev"]}" ' + jazyk.about("akcie")),
+        "meta": {**price_meta(s.to_frame(), at), "firmy_stazeno": iso(iat)}, "reserse": research_of(user, f"firma:{ticker}")})
 
 
 class ResearchIn(BaseModel):
@@ -395,15 +410,15 @@ class ResearchIn(BaseModel):
 @app.post("/api/reserse")
 def do_research(body: ResearchIn, user: User):
     if DEMO:
-        raise HTTPException(400, "V ukázkovém režimu je AI rešerše vypnutá, aby nehodnotila simulovaná data.")
+        raise HTTPException(400, tx("V ukázkovém režimu je AI rešerše vypnutá, aby nehodnotila simulovaná data."))
     if user["id"] not in accounts.keys:
-        raise HTTPException(402, "Nejdřív si připoj svého Clauda.")
+        raise HTTPException(402, tx("Nejdřív si připoj svého Clauda."))
     if body.typ == "objevy":
         key, schema, n = "objevy", research.NovaTemata, 12
-        prompt = research.discover_prompt([t["nazev"] for t in THEMES.values()])
+        prompt = research.discover_prompt([tx(t["nazev"]) for t in THEMES.values()])
     elif body.typ == "tema":
         if body.id not in THEMES:
-            raise HTTPException(404, "Takové téma neznám.")
+            raise HTTPException(404, tx("Takové téma neznám."))
         states, source = theme_states()
         st = states[body.id]
         key, schema, n = f"tema:{body.id}", research.Tema, 8
@@ -417,7 +432,7 @@ def do_research(body: ResearchIn, user: User):
             "cisla": {k: v for k, v in info.items() if k not in ("roky", "den", "sada", "starsi", "kurz")}, "vypoctene_ukazatele": m, "zmena_ceny_3_mesice": row["zmena_3m"], "kolisavost_rocne": sc.volatility(px[t]),
             "ceny_k": px.index[-1].date().isoformat()}))
     result = research.run(prompt, schema, accounts.keys[user["id"]], n)
-    storage.save_research(user["id"], key, result)
+    storage.save_research(user["id"], in_lang(key), result)
     return result
 
 
@@ -449,7 +464,7 @@ class KeyIn(BaseModel):
 
 def account_view(user: dict | None) -> dict:
     return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys), "trading212": bool(user and user["id"] in accounts.t212),
-            "server": provoz.on(), "spravce": bool(user and user.get("spravce")), "kontakt": os.environ.get("KOMPAS_KONTAKT", "") if provoz.on() else ""}
+            "server": provoz.on(), "spravce": bool(user and user.get("spravce")), "kontakt": os.environ.get("NAYSAY_KONTAKT", "") if provoz.on() else ""}
 
 
 def signed(user: dict) -> JSONResponse:
@@ -492,13 +507,13 @@ def change_password(body: NewPasswordIn, user: User):
 
 @app.get("/api/ucet/data")
 def my_data(user: User):
-    return download({"jmeno": user["jmeno"], **storage.export(user["id"])}, "kompas-moje-data")
+    return download({"jmeno": user["jmeno"], **storage.export(user["id"])}, "naysay-moje-data")
 
 
 @app.post("/api/ucet/smazat")
 def delete_account(body: PasswordIn, user: User):
     if user.get("spravce"):
-        raise HTTPException(400, "Účet správce smazat nejde, ostatní by zůstali bez správy.")
+        raise HTTPException(400, tx("Účet správce smazat nejde, ostatní by zůstali bez správy."))
     accounts.confirm(user, body.heslo)
     accounts.remove(user["id"])
     pending.pop(user["id"], None)
@@ -524,7 +539,7 @@ def health():
 
 def need_owner(user: User) -> dict:
     if not provoz.on() or not user.get("spravce"):
-        raise HTTPException(403, "Tohle může jen správce.")
+        raise HTTPException(403, tx("Tohle může jen správce."))
     return user
 
 
@@ -551,7 +566,7 @@ def cancel_invite(invite_id: str, user: Owner):
 def someone(user_id: str) -> dict:
     found = next((u for u in accounts.everyone() if u["id"] == user_id and not u.get("spravce")), None)
     if not found:
-        raise HTTPException(404, "Takový účet tu není.")
+        raise HTTPException(404, tx("Takový účet tu není."))
     return found
 
 
@@ -570,7 +585,7 @@ def remove_account(user_id: str, user: Owner):
 @app.post("/api/sprava/zaloha")
 def backup(body: PasswordIn, user: Owner):
     accounts.confirm(user, body.heslo)
-    return download(storage.everything(), "kompas-zaloha")
+    return download(storage.everything(), "naysay-zaloha")
 
 
 @app.post("/api/odhlaseni")
@@ -642,24 +657,50 @@ class PlanIn(BaseModel):
 def past(d: date | None) -> date:
     d = d or date.today()
     if d > date.today() or d.year < 1990:
-        raise HTTPException(400, "Datum musí být v minulosti.")
+        raise HTTPException(400, tx("Datum musí být v minulosti."))
     return d
 
 
-def czk_history(tickers: list[str], since: str) -> tuple[pd.DataFrame, dict[str, str | None]]:
+def price_history(tickers: list[str], since: str) -> tuple[pd.DataFrame, dict[str, str | None]]:
     """Ceny a kurzy v původních měnách. Začíná o dva roky dřív, aby šlo spočítat riziko."""
     start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
     info, _ = load_info(sorted(tickers)) if set(tickers) - set(all_tickers()) else load_info(all_tickers())
     cur = {t: portfolio.currency_of(t, info.get(t)) for t in tickers}
-    need = sorted({*tickers, BENCHMARK, "USDCZK=X", *filter(None, map(portfolio.pair, cur.values()))})
+    need = sorted({*tickers, BENCHMARK, *filter(None, map(portfolio.pair, ["USD", *cur.values()]))})
     hist, _ = cache.get(("historie", start, *need), 1800, lambda: feed.history(need, start))
     return hist, cur
 
 
-def czk_series(tickers: list[str], since: str) -> tuple[dict[str, pd.Series], pd.Series]:
-    """Ceny v korunách pro firmy i světový fond."""
-    hist, cur = czk_history(tickers, since)
-    return {t: portfolio.in_czk(hist, t, cur[t]) for t in tickers}, portfolio.in_czk(hist, BENCHMARK, "USD")
+def own_series(tickers: list[str], since: str) -> tuple[dict[str, pd.Series], pd.Series]:
+    """Ceny v měně člověka pro firmy i světový fond."""
+    hist, cur = price_history(tickers, since)
+    return {t: portfolio.in_base(hist, t, cur[t]) for t in tickers}, portfolio.in_base(hist, BENCHMARK, "USD")
+
+
+def journal(user: dict) -> list[dict]:
+    """Deník s částkami v měně, kterou má člověk právě zvolenou."""
+    entries = storage.journal(user["id"])
+    pairs = sorted({p for e in entries if e.get("castka") and (p := portfolio.pair(e.get("mena") or "CZK"))})
+    if not pairs:
+        return entries
+    start = (date.fromisoformat(min(e["datum"] for e in entries)) - timedelta(days=12)).isoformat()
+    fx, _ = cache.get(("historie", start, *pairs), 21600, lambda: feed.history(pairs, start))
+    try:
+        return portfolio.converted(entries, fx)
+    except ValueError as e:
+        raise sources.SourceError(tx("Yahoo Finance nevrátilo kurzy měn.")) from e
+
+
+def funds_of(user: dict) -> float:
+    saved = storage.settings(user["id"])
+    p = portfolio.pair(saved["fondy_mena"])
+    if not p or not saved["fondy"]:
+        return saved["fondy"]
+    start = (date.today() - timedelta(days=15)).isoformat()
+    fx, _ = cache.get(("historie", start, p), 21600, lambda: feed.history([p], start))
+    if p not in fx:
+        raise sources.SourceError(tx("Yahoo Finance nevrátilo kurzy měn."))
+    return saved["fondy"] * float(fx[p].dropna().iloc[-1])
 
 
 def current_verdict(ticker: str, horizon: str, theme: str | None) -> str | None:
@@ -686,12 +727,12 @@ def warm_prices(tickers: list[str]) -> None:
 
 
 def my_view(user: dict) -> dict:
-    entries, funds = storage.journal(user["id"]), storage.settings(user["id"])["fondy"]
+    entries, funds = journal(user), funds_of(user)
     if not entries:
         return portfolio.build([], {}, pd.Series(dtype=float), funds, {}, {})
     tickers = sorted({e["ticker"] for e in entries})
-    series, world = czk_series(tickers, min(e["datum"] for e in entries))
-    view = portfolio.build(entries, series, world, funds, {}, {t: THEMES[th]["nazev"] if (th := main_theme(t)) else None for t in tickers})
+    series, world = own_series(tickers, min(e["datum"] for e in entries))
+    view = portfolio.build(entries, series, world, funds, {}, {t: tx(THEMES[th]["nazev"]) if (th := main_theme(t)) else None for t in tickers})
     # Závěr se porovnává na stejnou dobu, na jakou byl uložen.
     warm_prices(sorted({r["ticker"] for r in view["zaznamy"] if r["typ"] != "prodano"}))
     verdicts, new = {}, {}
@@ -719,15 +760,15 @@ def get_mine(user: User):
 
 @app.get("/api/rozlozeni")
 def allocation(user: User):
-    entries, funds = storage.journal(user["id"]), storage.settings(user["id"])["fondy"]
+    entries, funds = journal(user), funds_of(user)
     held = sorted({e["ticker"] for e in entries if e["typ"] == "mam"})
     if not held:
         return {"obory": [], "zeme": [], "meny": [], "hlavni": None, "fondy": 0, "rozpocteno": False, "chybi": []}
-    series, world = czk_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
+    series, world = own_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
     view = portfolio.build(entries, series, world, funds, {}, {})
     info, _ = load_info(held)
     if not info:
-        raise HTTPException(503, "Yahoo Finance teď neodpovídá, rozložení ukážu příště.")
+        raise HTTPException(503, tx("Yahoo Finance teď neodpovídá, rozložení ukážu příště."))
     try:
         sectors = cache.get("obory_sveta", 86400, feed.world_sectors)[0]
     except sources.SourceError:
@@ -752,27 +793,32 @@ def many(fn, tickers: list[str]) -> dict:
         return {t: d for t, d in zip(tickers, pool.map(one, tickers)) if d}
 
 
+@app.get("/api/jazyky")
+def languages():
+    return jazyk.listing()
+
+
 @app.get("/api/dividendy")
 def dividends(user: User):
-    entries = [e for e in storage.journal(user["id"]) if e["typ"] != "sleduji"]
+    entries = [e for e in journal(user) if e["typ"] != "sleduji"]
     if not entries:
         return dividendy.build([], {}, {}, None, {}, {})
     tickers, since = sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries)
     held = sorted({e["ticker"] for e in entries if e["typ"] == "mam"})
-    hist, cur = czk_history(tickers, since)
+    hist, cur = price_history(tickers, since)
     # Dva roky zpět, aby byl vidět celý loňský rok, a pár dní před nákupem kvůli ceně v den nákupu.
     start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
     paid = many(lambda t: cache.get(("dividendy", t, start), 21600, lambda: feed.payouts(t, start))[0], tickers)
     known = {t: d.get("dividenda_kdy") for t, d in many(load_events, [t for t in held if paid.get(t, {}).get("vyplaty")]).items()}
-    in_czk = lambda t, s: portfolio.in_czk(hist.drop(columns=t, errors="ignore").join(s.rename(t), how="outer").ffill(), t, cur[t])
-    units = {t: in_czk(t, pd.Series(1.0, index=hist.index)) for t in paid}
+    convert = lambda t, s: portfolio.in_base(hist.drop(columns=t, errors="ignore").join(s.rename(t), how="outer").ffill(), t, cur[t])
+    units = {t: convert(t, pd.Series(1.0, index=hist.index)) for t in paid}
 
     def rate(t, d):
         s = units[t].loc[: pd.Timestamp(d)]
         return float(s.iloc[-1]) if len(s) else None
 
     info, _ = load_info(held)
-    return clean(dividendy.build(entries, {t: p["vyplaty"] for t, p in paid.items()}, {t: in_czk(t, p["ceny"]) for t, p in paid.items()}, rate, info, known))
+    return clean(dividendy.build(entries, {t: p["vyplaty"] for t, p in paid.items()}, {t: convert(t, p["ceny"]) for t, p in paid.items()}, rate, info, known))
 
 
 class SeenIn(BaseModel):
@@ -786,7 +832,7 @@ def changes(user: User):
     active = sorted({e["ticker"] for e in entries if e["typ"] != "prodano"})
     if not active:
         return {"firmy": [], "prijde": [], "bez_dat": [], "celkem": 0}
-    series, _ = czk_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
+    series, _ = own_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
 
     found = many(load_events, active)
     return clean(zmeny.build(entries, found, series, storage.seen(user["id"])))
@@ -795,7 +841,7 @@ def changes(user: User):
 @app.post("/api/zmeny/videno")
 def changes_seen(body: SeenIn, user: User):
     if body.ticker not in {e["ticker"] for e in storage.journal(user["id"])}:
-        raise HTTPException(404, "Takovou firmu u sebe nemáš.")
+        raise HTTPException(404, tx("Takovou firmu u sebe nemáš."))
     storage.mark_seen(user["id"], body.ticker, body.klice)
     return {"ok": True}
 
@@ -803,9 +849,9 @@ def changes_seen(body: SeenIn, user: User):
 @app.post("/api/moje")
 def add_mine(body: EntryIn, user: User):
     if body.horizont not in sc.HORIZONS:
-        raise HTTPException(400, "Neznámý horizont.")
+        raise HTTPException(400, tx("Neznámý horizont."))
     if body.typ == "mam" and not body.castka:
-        raise HTTPException(400, "Doplň, kolik to stálo.")
+        raise HTTPException(400, tx("Doplň, kolik to stálo."))
     when = past(body.datum)
     found = firm_data(body.ticker, body.tema)
     t, row = found[0], found[5]
@@ -813,7 +859,7 @@ def add_mine(body: EntryIn, user: User):
         if old["typ"] == "sleduji" and old["ticker"] == t:  # koupená nebo znovu uložená firma nahradí sledování
             storage.delete_entry(user["id"], old["id"])
     storage.add_entry(user["id"], {"verze": sc.VERSION, "ticker": t, "nazev": row["nazev"], "tema": row["tema"], "typ": body.typ, "datum": when.isoformat(), "horizont": body.horizont,
-                                   "zaver": row["zavery"][body.horizont]["zaver"], "castka": body.castka, "duvod": body.duvod.strip(), "hranice": body.hranice})
+                                   "zaver": row["zavery"][body.horizont]["zaver"], "castka": body.castka, "mena": jazyk.base(), "duvod": body.duvod.strip(), "hranice": body.hranice})
     return {"ok": True}
 
 
@@ -821,18 +867,20 @@ def add_mine(body: EntryIn, user: User):
 def change_mine(entry_id: str, body: EntryChange, user: User):
     entry = next((e for e in storage.journal(user["id"]) if e["id"] == entry_id), None)
     if not entry:
-        raise HTTPException(404, "Tenhle záznam už neexistuje.")
+        raise HTTPException(404, tx("Tenhle záznam už neexistuje."))
     changes = body.model_dump(exclude_unset=True, exclude_none=True, mode="json")
+    if body.castka:
+        changes["mena"] = jazyk.base()
     if body.typ == "mam":
         if not (body.castka or entry["castka"]):
-            raise HTTPException(400, "Doplň, kolik to stálo.")
+            raise HTTPException(400, tx("Doplň, kolik to stálo."))
         changes["datum"] = past(body.datum).isoformat()
     elif body.datum:
         past(body.datum)
     if body.typ == "prodano":
         end = past(body.prodano)
         if entry["typ"] != "mam" or end.isoformat() < entry["datum"]:
-            raise HTTPException(400, "Prodej nemůže být dřív než nákup.")
+            raise HTTPException(400, tx("Prodej nemůže být dřív než nákup."))
         changes["prodano"] = end.isoformat()
     storage.update_entry(user["id"], entry_id, changes)
     return {"ok": True}
@@ -875,8 +923,10 @@ def import_preview(user: dict) -> dict:
     p = pending[user["id"]]
     b = p["broker"]
     p["firmy"] = importy.plan(p["operace"], b["tickery"], feed, check=not DEMO)
-    known = {(e["zdroj"]["nakup"]) for e in storage.journal(user["id"]) if e.get("zdroj")}
-    journal, gone = storage.journal(user["id"]), {d[0] for d in b["smazane"]}
+    p["mena"], entries = jazyk.base(), journal(user)
+    p["castky"] = {e["id"]: e["castka"] for e in entries if e.get("castka")}
+    known = {(e["zdroj"]["nakup"]) for e in entries if e.get("zdroj")}
+    gone = {d[0] for d in b["smazane"]}
     rows, funds = [], []
     for f in p["firmy"]:
         held = [x for x in f["casti"] if not x["prodej"]]
@@ -887,9 +937,9 @@ def import_preview(user: dict) -> dict:
         ids = {x["nakup"] for x in f["casti"]}
         rows.append({k: f[k] for k in ("klic", "symbol", "nazev", "ticker", "nakupu", "prodeju", "chybi_nakup", "nesedi")}
                     | {"vlozeno": sum(x["castka"] for x in held), "prodano": not held, "novych": len(ids - known - gone), "vynechat": f["klic"] in b["vynechane"],
-                       "zapsane": bool(f["ticker"]) and any(importy.twin(x, f["ticker"], journal) for x in f["casti"])})
+                       "zapsane": bool(f["ticker"]) and any(importy.twin(x, f["ticker"], entries, p["castky"]) for x in f["casti"])})
     return clean({"nahled": p["id"], "broker": p["zdroj"], "nove": p["nove"], "preskoceno": p["preskoceno"], "firmy": rows, "fondy": funds,
-                  "fondy_celkem": sum(f["hodnota"] or 0 for f in funds), "fondy_ted": storage.settings(user["id"])["fondy"]})
+                  "fondy_celkem": sum(f["hodnota"] or 0 for f in funds), "fondy_ted": funds_of(user)})
 
 
 def start_import(user: dict, broker: str, found: list[dict], skipped: int) -> dict:
@@ -902,7 +952,7 @@ def start_import(user: dict, broker: str, found: list[dict], skipped: int) -> di
 def current_import(user: dict, token: str) -> dict:
     p = pending.get(user["id"])
     if not p or p["id"] != token:
-        raise HTTPException(409, "Náhled už neplatí. Nahraj soubor znovu.")
+        raise HTTPException(409, tx("Náhled už neplatí. Nahraj soubor znovu."))
     return p
 
 
@@ -911,14 +961,14 @@ async def small_body(request: Request) -> bytes:
     async for part in request.stream():
         data += part
         if len(data) > importy.MAX_FILE:
-            raise HTTPException(413, "Soubor je moc velký. Výpis od brokera mívá nejvýš pár megabajtů.")
+            raise HTTPException(413, tx("Soubor je moc velký. Výpis od brokera mívá nejvýš pár megabajtů."))
     return bytes(data)
 
 
 @app.post("/api/import/soubor")
 def import_file(user: User, raw: Annotated[bytes, Depends(small_body)], jmeno: str = "", mena: str | None = None):
-    if mena and mena not in ("CZK", "EUR", "USD", "PLN"):
-        raise HTTPException(400, "Takovou měnu účtu neznám.")
+    if mena and mena not in jazyk.CURRENCIES:
+        raise HTTPException(400, tx("Takovou měnu účtu neznám."))
     try:
         return start_import(user, *importy.read(raw, jmeno[:200], mena))
     except importy.NeedCurrency:
@@ -930,13 +980,13 @@ def import_t212(body: T212In, user: User):
     """Klíč zůstává jen v paměti, stejně jako u Clauda."""
     pair = (body.klic.strip(), body.tajne.strip()) if body.klic.strip() else accounts.t212.get(user["id"])
     if not pair or not all(pair):
-        raise HTTPException(400, "Vlož klíč i jeho tajnou část.")
+        raise HTTPException(400, tx("Vlož klíč i jeho tajnou část."))
     if not all(x.isascii() and x.isprintable() for x in pair):
-        raise HTTPException(400, "Klíč obsahuje znaky, které do něj nepatří. Zkopíruj ho znovu.")
+        raise HTTPException(400, tx("Klíč obsahuje znaky, které do něj nepatří. Zkopíruj ho znovu."))
     found, skipped = importy.trading212(*pair)
     accounts.t212[user["id"]] = pair
     if not found:
-        raise HTTPException(400, "Na účtu Trading 212 není žádný uskutečněný nákup.")
+        raise HTTPException(400, tx("Na účtu Trading 212 není žádný uskutečněný nákup."))
     return start_import(user, importy.T212, found, skipped)
 
 
@@ -950,7 +1000,7 @@ def forget_t212(user: User):
 def import_fix(body: FixIn, user: User):
     p, t = current_import(user, body.nahled), body.ticker.upper()
     if not TICKER.match(t) or body.klic not in {f["klic"] for f in p["firmy"]}:
-        raise HTTPException(400, "Takovou firmu neznám.")
+        raise HTTPException(400, tx("Takovou firmu neznám."))
     p["broker"]["tickery"][body.klic] = t
     return import_preview(user)
 
@@ -960,17 +1010,17 @@ def import_save(body: SaveIn, user: User):
     p = current_import(user, body.nahled)
     skip = set(body.vynechat)
     firms = [f for f in p["firmy"] if f["druh"] == "firma" and f["klic"] not in skip]
-    added = storage.save_import(user["id"], {**p["broker"], "operace": p["operace"], "vynechane": sorted(skip)}, lambda j, gone: importy.write_down(j, firms, gone, main_theme))
+    added = storage.save_import(user["id"], {**p["broker"], "operace": p["operace"], "vynechane": sorted(skip)}, lambda j, gone: importy.write_down(j, firms, gone, main_theme, p["mena"], p["castky"]))
     if body.fondy:
         total = sum(f["hodnota"] or 0 for f in p["firmy"] if f["druh"] == "fond")
-        storage.save_settings(user["id"], {"fondy": round(total)})
+        storage.save_settings(user["id"], {"fondy": round(total), "fondy_mena": p["mena"]})
     pending.pop(user["id"], None)
     return {"pridano": added}
 
 
 @app.post("/api/nastaveni")
 def set_settings(body: SettingsIn, user: User):
-    storage.save_settings(user["id"], {"fondy": body.fondy})
+    storage.save_settings(user["id"], {"fondy": body.fondy, "fondy_mena": jazyk.base()})
     return {"ok": True}
 
 
@@ -979,11 +1029,11 @@ def before_buy(body: BuyIn, user: Visitor):
     """Kontrola před nákupem. Bez účtu ukáže jen riziko samotné firmy."""
     ticker = body.ticker.upper()
     if not TICKER.match(ticker):
-        raise HTTPException(400, "Ticker obsahuje nepovolené znaky.")
-    owned = [e for e in storage.journal(user["id"]) if e["typ"] == "mam"] if user else []
-    funds = storage.settings(user["id"])["fondy"] if user else 0.0
+        raise HTTPException(400, tx("Ticker obsahuje nepovolené znaky."))
+    owned = [e for e in journal(user) if e["typ"] == "mam"] if user else []
+    funds = funds_of(user) if user else 0.0
     tickers = sorted({ticker, *(e["ticker"] for e in owned)})
-    series, world = czk_series(tickers, min([e["datum"] for e in owned], default=date.today().isoformat()))
+    series, world = own_series(tickers, min([e["datum"] for e in owned], default=date.today().isoformat()))
     values: dict[str, float] = {}
     for e in owned:
         if g := portfolio.growth(series[e["ticker"]], e["datum"]):
@@ -1007,7 +1057,7 @@ def scoreboard():
     snaps = [s for s in storage.snapshots() if s["verze"] == sc.VERSION]
     if not snaps:
         return {"od": None, "tydnu": 0, "zaveru": 0, "horizonty": {}}
-    series, world = czk_series(sorted({t for s in snaps for t in s["zavery"]}), snaps[0]["den"])
+    series, world = own_series(sorted({t for s in snaps for t in s["zavery"]}), snaps[0]["den"])
     return clean({"od": snaps[0]["den"], "tydnu": len(snaps), "zaveru": sum(len(s["zavery"]) for s in snaps),
                   "horizonty": portfolio.score(snaps, series, world, sc.HORIZONS)})
 

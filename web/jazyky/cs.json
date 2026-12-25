@@ -1,0 +1,50 @@
+{
+  "jazyk": {
+    "nazev": "Čeština",
+    "prepinac": "Jazyk",
+    "locale": "cs-CZ",
+    "prohlizec": [
+      "cs",
+      "sk"
+    ],
+    "procento": " %",
+    "obory_malymi": true,
+    "datum": "{den}. {mesic}. {rok}",
+    "mesice": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12"
+    ],
+    "zpravy": [
+      "hl=cs&gl=CZ&ceid=CZ:cs",
+      "hl=en-US&gl=US&ceid=US:en"
+    ],
+    "akcie": "akcie OR stock",
+    "reserse": "Czech",
+    "priklady": [
+      [
+        "CEZ.PR",
+        "ČEZ"
+      ],
+      [
+        "NVDA",
+        "Nvidia"
+      ],
+      [
+        "KOMB.PR",
+        "Komerční banka"
+      ]
+    ]
+  },
+  "stranka": {},
+  "server": {}
+}

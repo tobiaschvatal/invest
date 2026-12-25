@@ -181,7 +181,7 @@ def mark_seen(user: str, ticker: str, keys: list[str]) -> None:
 
 
 def settings(user: str) -> dict:
-    return {"fondy": 0.0, **read(_own(user, "nastaveni.json"), {})}
+    return {"fondy": 0.0, "fondy_mena": "CZK", **read(_own(user, "nastaveni.json"), {})}
 
 
 def save_settings(user: str, value: dict) -> None:
@@ -193,12 +193,17 @@ def snapshots() -> list[dict]:
     return read("hodnoceni.json", [])
 
 
+def snapshot_due(today: date | None = None) -> bool:
+    old = snapshots()
+    return not old or ((today or date.today()) - date.fromisoformat(old[-1]["den"])).days >= 7
+
+
 def save_snapshot(version: str, verdicts: dict, today: date | None = None) -> bool:
     """Jednou týdně uloží všechny závěry, i ty odmítavé. Uložené se už nikdy nemění."""
     today = today or date.today()
     with lock:
         old = snapshots()
-        if old and (today - date.fromisoformat(old[-1]["den"])).days < 7:
+        if not snapshot_due(today):
             return False
         write("hodnoceni.json", [*old, {"den": today.isoformat(), "verze": version, "zavery": verdicts}])
     return True

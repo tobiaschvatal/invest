@@ -41,7 +41,7 @@ Sociální síť, kopírování obchodů, denní signály, jediná „férová c
 České fondy a DIP.
 
 ### Co ukázal trh s aplikacemi (Acquire.com a TrustMRR, 25. 12. 2026)
-Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Kompas nepřebírá, protože časté obchodování výsledky zhoršuje. Převzatý je přehled změn u vlastněných firem s připomenutím důvodu nákupu, i rozložení peněz podle oborů, zemí a měn a dividendy po zdanění. Sazby srážek podle zemí a českých smluv jsou v `dividendy.py` podle [PwC](https://taxsummaries.pwc.com/quick-charts/withholding-tax-wht-rates) (prosinec 2026), česká pravidla podle [zákona o daních z příjmů](https://www.zakonyprolidi.cz/cs/1992-586), § 16a, 38f a 38g. Jednou ročně je potřeba je zkontrolovat.
+Weby šly číst jen přes výpisy z vyhledávače, čísla jsou údaje prodejců nebo TrustMRR. Nejvíc vydělávají signály a nástroje pro časté obchodování, samotné sledování portfolia skoro nic. Signály a kopírování obchodů Naysay nepřebírá, protože časté obchodování výsledky zhoršuje. Převzatý je přehled změn u vlastněných firem s připomenutím důvodu nákupu, i rozložení peněz podle oborů, zemí a měn a dividendy po zdanění. Sazby srážek podle zemí a českých smluv jsou v `dividendy.py` podle [PwC](https://taxsummaries.pwc.com/quick-charts/withholding-tax-wht-rates) (prosinec 2026), česká pravidla podle [zákona o daních z příjmů](https://www.zakonyprolidi.cz/cs/1992-586), § 16a, 38f a 38g. Jednou ročně je potřeba je zkontrolovat.
 
 ## 1. Co má aplikace umět
 

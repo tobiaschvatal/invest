@@ -1,6 +1,7 @@
 """Co se u firmy stalo a co ji čeká. Jen fakta s datem, žádný pokyn k obchodu."""
 from __future__ import annotations
 
+from jazyk import date_text, tx
 from datetime import date
 
 import pandas as pd
@@ -27,7 +28,7 @@ ITEMS = {
 
 def day(d: date | str) -> str:
     d = date.fromisoformat(d) if isinstance(d, str) else d
-    return f"{d.day}. {d.month}. {d.year}"
+    return date_text(d)
 
 
 def _compare(name: str, now: float | None, before: float | None) -> tuple[str, bool] | None:
@@ -36,14 +37,14 @@ def _compare(name: str, now: float | None, before: float | None) -> tuple[str, b
         return None
     if name == "zisk" and (now < 0 or before < 0):
         if now < 0 and before < 0:
-            return ("ztráta se prohloubila", True) if now < before else ("ztráta se zmenšila", False)
-        return ("místo loňského zisku je ztráta", True) if now < 0 else ("po loňské ztrátě je zisk", False)
+            return (tx("ztráta se prohloubila"), True) if now < before else (tx("ztráta se zmenšila"), False)
+        return (tx("místo loňského zisku je ztráta"), True) if now < 0 else (tx("po loňské ztrátě je zisk"), False)
     x = now / before - 1
     if abs(x) < 0.02:
-        return f"{name} zhruba jako loni", False
-    size = f"o {abs(x) * 100:.0f} %" if x < 1 else "víc než dvojnásobně"
-    verb = {"zisk": ("vzrostl", "klesl"), "tržby": ("vzrostly", "klesly")}[name][x < 0]
-    return f"{name} {verb} {size}", x < -0.1
+        return tx("{0} zhruba jako loni", tx(name)), False
+    size = tx("o {0:.0f} %", abs(x) * 100) if x < 1 else tx("víc než dvojnásobně")
+    verb = {"zisk": ("zisk vzrostl {0}", "zisk klesl {0}"), "tržby": ("tržby vzrostly {0}", "tržby klesly {0}")}[name][x < 0]
+    return tx(verb, size), x < -0.1
 
 
 def results(quarters: list[dict], filings: list[dict], today: date) -> dict | None:
@@ -57,10 +58,10 @@ def results(quarters: list[dict], filings: list[dict], today: date) -> dict | No
     parts = [p for k, n in (("trzby", "tržby"), ("zisk", "zisk")) if old and (p := _compare(n, q.get(k), old.get(k)))]
     if not parts:
         return None
-    text = " a ".join(p[0] for p in parts)
+    text = tx(" a ").join(p[0] for p in parts)
     report = next((f for f in filings if f["typ"] in ("10-Q", "10-K") and f["datum"] > q["do"]), None)
     return {"klice": [f"vysledky:{q['do']}"], "druh": "pozor" if any(p[1] for p in parts) else "info", "datum": report["datum"] if report else None, "url": report["url"] if report else None,
-            "text": f"Výsledky za čtvrtletí do {day(end)}: {text}."}
+            "text": tx("Výsledky za čtvrtletí do {0}: {1}.", day(end), text)}
 
 
 def dividend(paid: list[tuple[str, float]], today: date) -> dict | None:
@@ -75,8 +76,8 @@ def dividend(paid: list[tuple[str, float]], today: date) -> dict | None:
     if not old or abs(amount / old - 1) < 0.05:
         return None
     x = amount / old - 1
-    size = f"o {abs(x) * 100:.0f} %" if x < 1 else "víc než dvojnásobně"
-    return {"klice": [f"dividenda:{when}"], "druh": "pozor" if x < 0 else "info", "datum": when, "url": None, "text": f"Dividenda je proti loňské {'nižší' if x < 0 else 'vyšší'} {size}."}
+    size = tx("o {0:.0f} %", abs(x) * 100) if x < 1 else tx("víc než dvojnásobně")
+    return {"klice": [f"dividenda:{when}"], "druh": "pozor" if x < 0 else "info", "datum": when, "url": None, "text": tx("Dividenda je proti loňské {0} {1}.", tx("nižší") if x < 0 else tx("vyšší"), size)}
 
 
 def announcements(filings: list[dict], today: date) -> list[dict]:
@@ -86,9 +87,9 @@ def announcements(filings: list[dict], today: date) -> list[dict]:
             continue
         if f["typ"].startswith("NT 10"):
             later = min((x["datum"] for x in filings if x["typ"] == f["typ"].removeprefix("NT ") and x["datum"] >= f["datum"]), default=None)
-            found = [("pozor", "Firma nestihla odevzdat účetní zprávu včas." + (f" Odevzdala ji {day(later)}." if later else " Zatím ji neodevzdala."))]
+            found = [("pozor", tx("Firma nestihla odevzdat účetní zprávu včas.") + (tx(" Odevzdala ji {0}.", day(later)) if later else tx(" Zatím ji neodevzdala.")))]
         else:
-            found = [ITEMS[i] for i in ITEMS if i in f["body"]] if f["typ"].startswith("8-K") else []
+            found = [(ITEMS[i][0], tx(ITEMS[i][1])) for i in ITEMS if i in f["body"]] if f["typ"].startswith("8-K") else []
         text = " ".join(x[1] for x in found[:3])
         if same := next((o for o in out if o["text"] == text), None):  # opakovaná zpráva se ukáže jednou, s nejnovějším datem
             same["klice"].append(f"oznameni:{f['id']}")
@@ -97,21 +98,21 @@ def announcements(filings: list[dict], today: date) -> list[dict]:
     return out
 
 
-def price_move(czk: pd.Series, today: date) -> dict | None:
+def price_move(own: pd.Series, today: date) -> dict | None:
     """Pohyb za měsíc, který je i na tuhle akcii neobvyklý."""
-    x, vol = sc.change(czk, 21), sc.volatility(czk) if len(czk) > 60 else None
-    if x is None or vol is None or not sc.traded(czk) or abs(x) < max(0.12, 1.65 * vol * (21 / 252) ** 0.5):
+    x, vol = sc.change(own, 21), sc.volatility(own) if len(own) > 60 else None
+    if x is None or vol is None or not sc.traded(own) or abs(x) < max(0.12, 1.65 * vol * (21 / 252) ** 0.5):
         return None
-    return {"klice": [f"cena:{today:%Y-%m}:{'dolu' if x < 0 else 'nahoru'}"], "druh": "pozor" if x < 0 else "info", "datum": czk.dropna().index[-1].date().isoformat(), "url": None,
-            "text": f"Cena se za měsíc pohnula o {sc.pct(x)}, to je i na tuhle akcii hodně. Stalo se něco s firmou, nebo se jen změnila nálada?"}
+    return {"klice": [f"cena:{today:%Y-%m}:{'dolu' if x < 0 else 'nahoru'}"], "druh": "pozor" if x < 0 else "info", "datum": own.dropna().index[-1].date().isoformat(), "url": None,
+            "text": tx("Cena se za měsíc pohnula o {0}, to je i na tuhle akcii hodně. Stalo se něco s firmou, nebo se jen změnila nálada?", sc.pct(x))}
 
 
-def news_of(data: dict, czk: pd.Series, seen: set[str], today: date) -> list[dict]:
-    rows = [results(data["ctvrtleti"], data["oznameni"], today), dividend(data["dividendy"], today), price_move(czk, today), *announcements(data["oznameni"], today)]
+def news_of(data: dict, own: pd.Series, seen: set[str], today: date) -> list[dict]:
+    rows = [results(data["ctvrtleti"], data["oznameni"], today), dividend(data["dividendy"], today), price_move(own, today), *announcements(data["oznameni"], today)]
     rows = [r for r in rows if r and not set(r["klice"]) <= seen]
     for r in rows:
         if (n := len([k for k in r["klice"] if k not in seen])) > 1:
-            r["text"] += f" Za poslední týdny {n}×."
+            r["text"] += tx(" Za poslední týdny {0}×.", n)
     return sorted(rows, key=lambda r: (r["druh"] != "pozor", -(date.fromisoformat(r["datum"]).toordinal() if r["datum"] else 0)))
 
 

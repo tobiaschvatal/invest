@@ -1,6 +1,7 @@
 """Účty. Heslo se ukládá jen jako otisk (scrypt), přihlášení, pozvánky a obnovy jen jako otisk náhodného kódu."""
 from __future__ import annotations
 
+from jazyk import tx
 import hashlib
 import hmac
 import secrets
@@ -35,7 +36,7 @@ def _token_id(token: str) -> str:
 
 def _new_password(password: str) -> dict:
     if len(password) < 8:
-        raise AccountError("Heslo musí mít aspoň 8 znaků.")
+        raise AccountError(tx("Heslo musí mít aspoň 8 znaků."))
     salt = secrets.token_hex(16)
     return {"sul": salt, "heslo": _hash(password, salt)}
 
@@ -60,25 +61,25 @@ def _live(name: str) -> dict:
 def register(name: str, password: str, code: str = "") -> dict:
     name, code = " ".join(name.split()), code.strip()
     if not 2 <= len(name) <= 40:
-        raise AccountError("Jméno musí mít 2 až 40 znaků.")
+        raise AccountError(tx("Jméno musí mít 2 až 40 znaků."))
     if provoz.on() and not (_is_owner_code(code) or _token_id(code) in _live("pozvanky.json")):
-        raise AccountError("Tahle pozvánka neplatí. Řekni si o novou.")
+        raise AccountError(tx("Tahle pozvánka neplatí. Řekni si o novou."))
     user = {"id": uuid.uuid4().hex, "jmeno": name, "od": time.time(), **_new_password(password)}
     with storage.lock:
         users = everyone()
         if any(u["jmeno"].casefold() == name.casefold() for u in users):
-            raise AccountError("Toto jméno už tu někdo má.")
+            raise AccountError(tx("Toto jméno už tu někdo má."))
         changes = {}
         if provoz.on():
             invites = _live("pozvanky.json")
             if _is_owner_code(code):
                 if any(u.get("spravce") for u in users):
-                    raise AccountError("Správce už účet má. Ostatní potřebují pozvánku.")
+                    raise AccountError(tx("Správce už účet má. Ostatní potřebují pozvánku."))
                 user["spravce"] = True
             elif invites.pop(_token_id(code), None):
                 changes["pozvanky.json"] = invites
             else:  # mezitím ji použil někdo jiný
-                raise AccountError("Tahle pozvánka neplatí. Řekni si o novou.")
+                raise AccountError(tx("Tahle pozvánka neplatí. Řekni si o novou."))
         storage.write_all({**changes, "ucty.json": [*users, user]})
         if not users and not provoz.on():
             storage.adopt_old(user["id"])
@@ -95,12 +96,12 @@ def login(name: str, password: str, ip: str = "") -> dict:
     for key, most in counted:
         _failures[key] = [t for t in _failures.get(key, []) if now - t < 900]
         if len(_failures[key]) >= most:
-            raise AccountError("Příliš mnoho pokusů. Zkus to za čtvrt hodiny.")
+            raise AccountError(tx("Příliš mnoho pokusů. Zkus to za čtvrt hodiny."))
     user = next((u for u in everyone() if u["jmeno"].casefold() == name), None)
     if not _matches(user, password):
         for key, _ in counted:
             _failures.setdefault(key, []).append(now)
-        raise AccountError("Jméno nebo heslo nesedí.")
+        raise AccountError(tx("Jméno nebo heslo nesedí."))
     for key, _ in counted:
         _failures.pop(key, None)
     return user
@@ -144,7 +145,7 @@ def reset(code: str, password: str) -> dict:
     found = _live("obnovy.json").get(_token_id(code.strip()))
     user = next((u for u in everyone() if (u.get("spravce") if _is_owner_code(code) else found and u["id"] == found["id"])), None)
     if not user:
-        raise AccountError("Tenhle odkaz neplatí nebo už byl použitý. Řekni si o nový.")
+        raise AccountError(tx("Tenhle odkaz neplatí nebo už byl použitý. Řekni si o nový."))
     set_password(user["id"], password)
     for key in [k for k in _failures if k[0] == user["jmeno"].casefold()]:
         _failures.pop(key, None)
