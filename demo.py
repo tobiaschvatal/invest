@@ -53,6 +53,11 @@ def pageviews(articles):
     return pd.DataFrame(out, index=days)
 
 
+def quotes(tickers):
+    from sources import last_moves
+    return last_moves(prices(tickers)[0])
+
+
 def news(query):
     return [{"titulek": tx("Ukázková zpráva {0} k dotazu {1}", i, query), "zdroj": tx("Simulace"), "url": "https://example.com", "datum": date.today()} for i in (1, 2, 3)]
 

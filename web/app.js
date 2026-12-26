@@ -279,41 +279,101 @@ const newsView = d => h("section", {}, h("div", { class: "nad" }, h("h2", {}, L`
   : karton(d.zpravy.map(n => h("div", { class: "zprava" }, h("a", { href: safe(n.url), target: "_blank", rel: "noopener noreferrer" }, n.titulek), h("span", { class: "cap" }, [n.zdroj, den(n.datum)].filter(Boolean).join(" · "))))));
 
 // Hledání firmy s našeptávačem. Jde ovládat myší i šipkami.
+// Sledované firmy i s dnešními čísly drží stránka v paměti, aby napovídala hned od prvního písmene.
+let firmsMemory = null, mineMemory = null;
+function tracked() {
+  if (account.server && !account.jmeno) return Promise.resolve([]);
+  if (!firmsMemory || Date.now() - firmsMemory.at > 6e5) { const m = firmsMemory = { at: Date.now(), list: api("firmy").then(d => { fixHorizon(d.horizonty); return d.firmy; }).catch(() => { if (firmsMemory === m) firmsMemory = null; return []; }) }; }
+  return firmsMemory.list;
+}
+function mine() {
+  if (!account.jmeno) return Promise.resolve([]);
+  return mineMemory ||= api("moje").then(d => [...new Map(d.zaznamy.filter(z => z.typ !== "prodano").map(z => [z.ticker, { ticker: z.ticker, nazev: z.nazev }])).values()]).catch(() => { mineMemory = null; return []; });
+}
+const RECENT = "naposledy", recent = () => { try { return JSON.parse(localStorage.getItem(RECENT)) || []; } catch { return []; } };
+const remember = f => localStorage.setItem(RECENT, JSON.stringify([{ ticker: f.ticker, nazev: f.nazev }, ...recent().filter(x => x.ticker !== f.ticker)].slice(0, 6)));
+const fold = t => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+// Menší číslo je lepší shoda, null žádná.
+function match(f, q) {
+  const name = fold(f.nazev), code = f.ticker.toLowerCase();
+  if (code === q || name === q) return 0; if (name.startsWith(q)) return 1; if (code.startsWith(q) || name.split(/[\s.-]+/).some(w => w.startsWith(q))) return 2;
+  return q.length > 2 && name.includes(q) ? 3 : q.length > 2 && f.tema_nazev && fold(f.tema_nazev).split(/\s+/).some(w => w.startsWith(q)) ? 4 : null;
+}
+function marked(name, q) {
+  const at = q ? fold(name).indexOf(q) : -1; if (at < 0 || fold(name).length !== name.length) return name;
+  return [name.slice(0, at), h("mark", {}, name.slice(at, at + q.length)), name.slice(at + q.length)];
+}
+const price = (v, unit) => nf(v, v < 1000 ? 2 : 0) + (unit ? " " + unit : "");
+// Pohyb ceny: limetková nahoru, růžová dolů, vždycky i se znaménkem.
+const moveText = z => (z > 0.0005 ? "+" : z < -0.0005 ? "−" : "") + nf(Math.abs(z) * 100, 1) + about.procento;
+const move = (z, cls = "") => z == null ? null : h("span", { class: `pohyb ${z > 0.0005 ? "go" : z < -0.0005 ? "no" : ""} ${cls}` }, moveText(z));
+const dayName = d => d === isoDay() ? L`dnes` : den(d);
+const faceOf = z => s("svg", { viewBox: "0 0 100 100", class: "tvarik", "aria-hidden": "true" }, (MOOD[z] || MOOD[NONE])());
 let searches = 0;
-function finder(placeholder, choose) {
+function finder(placeholder, choose, { skip } = {}) {
   const id = "naseptavac" + ++searches, list = h("ul", { class: "navrhy", id, role: "listbox", hidden: true });
-  const inp = h("input", { placeholder, "aria-label": L`Název nebo zkratka firmy`, role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list", autocomplete: "off", maxlength: 60 });
+  const inp = h("input", { placeholder, "aria-label": L`Název nebo zkratka firmy`, role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list", autocomplete: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "search", maxlength: 60 });
   let timer, ask = 0, items = [], at = -1;
   const close = () => { list.hidden = true; items = []; at = -1; inp.setAttribute("aria-expanded", "false"); inp.removeAttribute("aria-activedescendant"); };
-  const open = t => { ask++; clearTimeout(timer); inp.value = ""; close(); inp.blur(); if (choose) return choose(t); location.hash = "#/firma/" + encodeURIComponent(t); };
-  const say = t => { list.replaceChildren(h("li", { class: "mute" }, t)); list.hidden = false; };
-  async function load() {
-    const me = ++ask, q = inp.value.trim();
-    if (q.length < 2) { close(); return []; }
-    try {
-      const res = await api("hledat?q=" + encodeURIComponent(q)), got = res.firmy;
-      if (me !== ask) return [];
-      close(); items = got;
-      if (!got.length) { say(res.fond ? L`Tohle je fond. Fondy nehodnotím, široký světový fond beru jako laťku, kterou má každá firma překonat.` : L`Takovou firmu jsem na burze nenašel. Zkus zkratku, třeba CEZ.`); return []; }
-      list.replaceChildren(...got.map((f, i) => h("li", { role: "option", id: `${id}-${i}`, "aria-selected": "false", onpointerdown: e => { e.preventDefault(); open(f.ticker); } }, h("strong", {}, f.nazev), h("span", { class: "cap" }, [f.ticker, f.burza].filter(Boolean).join(", ")))));
-      list.hidden = false; inp.setAttribute("aria-expanded", "true");
-      return got;
-    } catch (e) { if (me === ask) say(e.message); return []; }
+  const open = f => { ask++; clearTimeout(timer); inp.value = ""; close(); inp.blur(); if (choose) return choose(f.ticker, f); opened = f; location.hash = "#/firma/" + encodeURIComponent(f.ticker); };
+  const numbers = f => f.cena == null ? null : [h("span", {}, price(f.cena, f.mena)), move(f.zmena_1d)];
+  function render(groups, q, note) {
+    const had = items[at]?.ticker; items = groups.flatMap(g => g[1]); at = had ? items.findIndex(f => f.ticker === had) : -1; let n = 0;
+    list.replaceChildren(...groups.filter(g => g[1].length).flatMap(([title, l]) => [title ? h("li", { class: "nadpis", role: "presentation" }, title) : null, ...l.map(f => { const i = n++; return h("li", { role: "option", id: `${id}-${i}`, "aria-selected": String(i === at), onpointerdown: e => e.preventDefault(), onclick: () => open(f), onpointermove: () => at !== i && point(i) },
+      faceOf(f.zavery?.[horizon]?.zaver), h("span", { class: "kdo" }, h("strong", {}, marked(f.nazev, q)), h("span", { class: "cap" }, [f.ticker, f.zavery ? N(f.zavery[horizon]?.zaver) : f.burza].filter(Boolean).join(" · "))), h("span", { class: "kolik" }, numbers(f))); })]).filter(Boolean), ...(note ? [h("li", { class: "mute", role: "presentation" }, note)] : []));
+    list.hidden = !list.children.length; list.scrollTop = 0; inp.setAttribute("aria-expanded", String(items.length > 0)); if (at < 0) inp.removeAttribute("aria-activedescendant");
   }
-  inp.addEventListener("input", () => { clearTimeout(timer); ask++; timer = setTimeout(load, 250); });
+  function point(i) { at = i; list.querySelectorAll("[role=option]").forEach((li, n) => { li.setAttribute("aria-selected", String(n === i)); }); inp.setAttribute("aria-activedescendant", `${id}-${i}`); }
+  // Ceny k firmám, které nejsou mezi sledovanými, dorazí o chvilku později.
+  async function fill(list, again, me) {
+    const need = list.filter(f => f.cena == null).map(f => f.ticker).slice(0, 8); if (!need.length || account.server && !account.jmeno) return;
+    const got = await api("kurzy?t=" + need.map(encodeURIComponent).join(",")).catch(() => ({})); if (me !== ask) return;
+    for (const f of list) Object.assign(f, got[f.ticker] || {}); again();
+  }
+  // Ještě nic nenapsal: jeho firmy, naposledy otevřené a kdo dnes obstál.
+  async function welcome() {
+    const me = ++ask, [all, own] = await Promise.all([tracked(), mine()]); if (me !== ask || document.activeElement !== inp) return;
+    const known = new Map(all.map(f => [f.ticker, f])), seen = new Set([skip]), take = (l, n) => l.filter(f => !seen.has(f.ticker) && seen.add(f.ticker)).slice(0, n).map(f => known.get(f.ticker) || { ...f });
+    const groups = [[L`Naposledy otevřené`, take(recent(), 3)], [L`Tvoje firmy`, take(own, 3)], [L`Dnes nejlépe hodnocené`, take([...all].sort((a, b) => (b.zavery[horizon].body || 0) - (a.zavery[horizon].body || 0)), 3)]], again = () => render(groups, "");
+    again(); fill(groups.flatMap(g => g[1]), again, me);
+  }
+  async function load() {
+    const me = ++ask, raw = inp.value.trim(), q = fold(raw);
+    if (!q) { welcome(); return []; }
+    const all = await tracked(); if (me !== ask) return [];
+    const local = all.filter(f => f.ticker !== skip).map(f => [match(f, q), f]).filter(x => x[0] != null).sort((a, b) => a[0] - b[0] || a[1].nazev.localeCompare(b[1].nazev)).slice(0, 6), near = local.map(x => x[1]);
+    if (q.length < 2) { render([["", near]], q, near.length ? null : L`Piš dál, hledám po celém světě.`); return near; }
+    render([["", near]], q, L`Hledám po celém světě…`);
+    await new Promise(r => { timer = setTimeout(r, 180); }); if (me !== ask) return [];
+    try {
+      const res = await api("hledat?q=" + encodeURIComponent(raw)); if (me !== ask) return [];
+      const have = new Set([skip, ...near.map(f => f.ticker)]), rest = res.firmy.filter(f => !have.has(f.ticker)), known = new Map(all.map(f => [f.ticker, f])), strong = local.filter(x => x[0] < 4).map(x => x[1]), weak = local.filter(x => x[0] === 4).map(x => x[1]);
+      const got = [...strong, ...(strong.length ? [] : weak.slice(0, 4)), ...rest.map(f => known.get(f.ticker) || f), ...weak].filter((f, i, all) => all.findIndex(x => x.ticker === f.ticker) === i).slice(0, 8);
+      const again = () => render([["", got]], q, got.length ? null : res.fond ? L`Tohle je fond. Fondy nehodnotím, široký světový fond beru jako laťku, kterou má každá firma překonat.` : L`Takovou firmu jsem na burze nenašel. Zkus zkratku, třeba CEZ.`);
+      again(); fill(got, again, me); return got;
+    } catch (e) { if (me === ask) render([["", near]], q, e.message); return near; }
+  }
+  inp.addEventListener("input", () => { clearTimeout(timer); at = -1; load(); });
+  inp.addEventListener("focus", () => { if (list.hidden) load(); });
+  inp.addEventListener("click", () => { if (list.hidden) load(); });
   inp.addEventListener("blur", () => { ask++; clearTimeout(timer); close(); });
   inp.addEventListener("keydown", e => {
-    if (e.key === "Escape") close();
-    if (!items.length || !["ArrowDown", "ArrowUp"].includes(e.key)) return;
-    e.preventDefault(); at = (at + (e.key === "ArrowDown" ? 1 : items.length - (at < 0 ? 0 : 1))) % items.length;
-    [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === at))); inp.setAttribute("aria-activedescendant", `${id}-${at}`);
+    if (e.key === "Escape") { if (!list.hidden) { e.preventDefault(); e.stopPropagation(); } ask++; clearTimeout(timer); close(); return; }
+    if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+    e.preventDefault(); if (list.hidden) { load(); return; } if (!items.length) return;
+    point((at + (e.key === "ArrowDown" ? 1 : items.length - (at < 0 ? 0 : 1))) % items.length); document.getElementById(`${id}-${at}`).scrollIntoView({ block: "nearest" });
   });
   return h("form", { class: "hledat", role: "search", onsubmit: async e => {
     e.preventDefault(); clearTimeout(timer);
-    const pick = items[Math.max(at, 0)] || (await load())[0];
-    if (pick) open(pick.ticker);
+    const q = fold(inp.value.trim()), sure = items[at] || (q ? items.find(f => match(f, q) < 3) : null), pick = sure || (q ? (await load())[0] : null);
+    if (pick) open(pick); else inp.focus();
   } }, inp, h("button", { class: "btn" }, choose ? L`Vybrat` : L`Zeptat se`), list);
 }
+// Lomítko skočí do hledání, jako na jiných webech.
+document.addEventListener("keydown", e => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input,textarea,select") || document.querySelector("dialog[open]")) return;
+  const el = [...document.querySelectorAll(".hledat input")].find(x => x.offsetParent && getComputedStyle(x).visibility !== "hidden"); if (el) { e.preventDefault(); el.focus(); }
+});
 
 // --- číselník: každý bod je skutečná firma, úhel je její hodnocení 0 až 100 --------
 function dial(label) {
@@ -351,15 +411,16 @@ function horizons(list, cb) {
 }
 // Hodnocení na stupnici 0 až 100, stejná čísla jako na číselníku.
 const scale = z => z.body == null ? h("span", { class: "stupen" }, "–") : h("span", { class: "stupen " + CLS[z.zaver], title: L`${nf(z.body)} ze 100` }, nf(z.body), h("i", { "aria-hidden": "true" }, h("b", { style: `width:${z.body}%` })));
-const firmHead = () => h("div", { class: "firma zahlavi", "aria-hidden": "true" }, h("span", {}, L`Firma`), h("span", {}, L`Hodnocení`), h("span", { class: "proc" }, L`Proč`), h("span", { class: "n" }, L`Za 3 měsíce`));
-const firmRow = (f, inTheme) => h("a", { class: "firma", href: `#/firma/${f.ticker}${f.tema ? "/" + f.tema : ""}` }, h("span", {}, h("strong", {}, f.nazev), h("span", { class: "cap" }, inTheme ? f.vazba : f.tema_nazev)),
-  scale(f.zavery[horizon]), h("span", { class: "proc" }, f.zavery[horizon].proc), h("span", { class: "n" }, pct(f.zmena_3m), h("span", { class: "cap jen-mob" }, L`za 3 měsíce`)));
+const firmHead = () => h("div", { class: "firma zahlavi", "aria-hidden": "true" }, h("span", {}, L`Firma`), h("span", {}, L`Hodnocení`), h("span", { class: "proc" }, L`Proč`), h("span", { class: "n den" }, L`Cena`), h("span", { class: "n" }, L`Za 3 měsíce`));
+const firmRow = (f, inTheme) => h("a", { class: "firma", onclick: () => { opened = f; }, href: `#/firma/${f.ticker}${f.tema ? "/" + f.tema : ""}` }, h("span", {}, h("strong", {}, f.nazev), h("span", { class: "cap" }, inTheme ? f.vazba : f.tema_nazev)),
+  scale(f.zavery[horizon]), h("span", { class: "proc" }, f.zavery[horizon].proc), h("span", { class: "n den" }, f.cena == null ? "–" : price(f.cena, f.mena), h("span", { class: "cap" }, move(f.zmena_1d))), h("span", { class: "n" }, pct(f.zmena_3m), h("span", { class: "cap jen-mob" }, L`za 3 měsíce`)));
 const sorted = (list, v) => list.filter(f => f.zavery[horizon].zaver === v).sort((a, b) => (b.zavery[horizon].body || 0) - (a.zavery[horizon].body || 0));
-function firmGroups(list, inTheme) {
+const firmView = { tema: "", podle: "" }; // filtr na stránce Firmy vydrží, i když se člověk vrátí z rozboru
+function firmGroups(list, inTheme, all) {
   return [GO, WAIT, NO, NONE].map((v, i) => {
-    const g = sorted(list, v), n = inTheme ? 20 : i ? 5 : 20;
+    const g = sorted(list, v), n = inTheme || all ? 60 : i ? 5 : 20;
     if (!g.length) return i ? null : h("div", { class: "skupina" }, h("h3", {}, h("b", { class: "go" }, N(GO)), h("span", {}, "0")), h("p", { class: "mute" }, L`Na tuhle dobu dnes neobstála žádná. I to je odpověď.`));
-    return h("div", { class: "skupina karton " + (CLS[v] || "") }, h("h3", {}, h("b", { class: CLS[v] }, N(v)), h("span", {}, String(g.length))), i && !inTheme ? null : firmHead(), g.slice(0, n).map(f => firmRow(f, inTheme)),
+    return h("div", { class: "skupina karton " + (CLS[v] || "") }, h("h3", {}, h("b", { class: CLS[v] }, N(v)), h("span", {}, String(g.length))), i && !inTheme && !all ? null : firmHead(), g.slice(0, n).map(f => firmRow(f, inTheme)),
       g.length > n ? h("button", { class: "btn line", onclick: e => e.target.replaceWith(...g.slice(n).map(f => firmRow(f, inTheme))) }, L`Zobrazit dalších ${g.length - n}`) : null);
   });
 }
@@ -415,7 +476,7 @@ const lastTab = {};
 function tabs(key, list) {
   list = list.filter(t => t && t[1].flat(3).some(Boolean)); if (list.length < 2) return list.flatMap(t => t[1]);
   const views = list.map(([, k], i) => h("div", { class: "panel", role: "tabpanel", id: `panel-${key}-${i}`, "aria-labelledby": `zal-${key}-${i}` }, k.flat(3).filter(Boolean)));
-  const show = (i, focus) => { lastTab[key] = i; views.forEach((v, n) => { v.hidden = n !== i; }); btns.forEach((b, n) => { b.setAttribute("aria-selected", String(n === i)); b.tabIndex = n === i ? 0 : -1; }); if (focus) btns[i].focus(); };
+  const show = (i, focus) => { lastTab[key] = i; views.forEach((v, n) => { v.hidden = n !== i; }); const load = list[i][2]; if (load) { list[i][2] = null; load(); } btns.forEach((b, n) => { b.setAttribute("aria-selected", String(n === i)); b.tabIndex = n === i ? 0 : -1; }); if (focus) btns[i].focus(); };
   const btns = list.map(([t], i) => h("button", { type: "button", role: "tab", id: `zal-${key}-${i}`, "aria-controls": `panel-${key}-${i}`, onclick: () => show(i), onkeydown: e => { const k = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (k) { e.preventDefault(); show((i + k + list.length) % list.length, true); } } }, t));
   show(Math.min(lastTab[key] || 0, list.length - 1)); return [h("div", { class: "zalozky" }, h("div", { class: "seg", role: "tablist" }, btns)), views];
 }
@@ -511,9 +572,14 @@ const pages = {
   },
   async firmy() {
     const d = await api("firmy"); status(d.meta);
-    const box = h("div", {}), dl = dial(L`Hodnocení sledovaných firem`), draw = () => { put(box, firmGroups(d.firmy)); dl.draw(d.firmy, horizon); const k = sorted(d.firmy, GO).length; dl.point(80, `${k} z ${d.firmy.length}`, N(GO)); }, pick = horizons(d.horizonty, draw); draw();
+    const box = h("div", {}), themes = [...new Map(d.firmy.map(f => [f.tema, f.tema_nazev])).entries()].sort((a, b) => a[1].localeCompare(b[1])), by = { den: f => f.zmena_1d, mesice: f => f.zmena_3m };
+    const chip = (list, cls, get, set) => { const el = h("div", { class: cls, role: "group" }, list.map(([k, t]) => h("button", { type: "button", "aria-pressed": String(k === get()), onclick: e => { set(k); [...el.children].forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); draw(); } }, t))); return el; };
+    if (!themes.some(t => t[0] === firmView.tema)) firmView.tema = "";
+    const filters = h("div", { class: "filtry" }, chip([["", L`Všechna témata`], ...themes], "cipy", () => firmView.tema, k => { firmView.tema = k; }), h("div", { class: "radit" }, h("span", { class: "cap" }, L`Seřadit podle`), chip([["", L`Hodnocení`], ["den", L`Dnešního pohybu`], ["mesice", L`Posledních 3 měsíců`]], "seg", () => firmView.podle, k => { firmView.podle = k; })));
+    const shown = () => { const l = d.firmy.filter(f => !firmView.tema || f.tema === firmView.tema), get = by[firmView.podle]; return get ? h("div", { class: "skupina karton" }, firmHead(), [...l].sort((a, b) => (get(b) ?? -9) - (get(a) ?? -9)).map(f => firmRow(f))) : firmGroups(l, false, !!firmView.tema); };
+    const dl = dial(L`Hodnocení sledovaných firem`), draw = () => { put(box, shown()); dl.draw(d.firmy, horizon); const k = sorted(d.firmy, GO).length; dl.point(80, `${k} z ${d.firmy.length}`, N(GO)); }, pick = horizons(d.horizonty, draw); draw();
     return [hero(h("div", { class: "dvoj" }, h("div", {}, h("h1", {}, L`Kdo dnes obstál`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.625rem" }, L`Firmy z deseti témat, která teď hýbou světem. Hledáš jinou? Napiš ji do hledání.`), finder(L`Najít firmu`), h("div", { style: "margin-top:1.625rem" }, pick)), dl.box)),
-      sheet(banners(d.meta), box, h("p", { class: "mute small", style: "margin-top:2rem" }, L`Pořadí vychází z čísel, ne z doporučení. U každé firmy si projdi, co mluví proti.` + (d.chybi.length ? L` Ceny chybí pro: ` + d.chybi.join(", ") + "." : "")))];
+      sheet(banners(d.meta), filters, box, h("p", { class: "mute small", style: "margin-top:2rem" }, L`Pořadí vychází z čísel, ne z doporučení. U každé firmy si projdi, co mluví proti.` + (d.chybi.length ? L` Ceny chybí pro: ` + d.chybi.join(", ") + "." : "")))];
   },
   async trendy() {
     const d = await api("prehled"); status(d.meta);
@@ -534,7 +600,7 @@ const pages = {
         h("section", {}, head(L`Kdo z toho může mít prospěch`, null, pick), box), research("tema", id, null, d.reserse, L`Co se opravdu děje`, L`AI projde web a zjistí, co téma pohání a co ho může zastavit. Každé tvrzení doloží.`), newsView(d))];
   },
   async firma(ticker, tema) {
-    const d = await api(`firma/${encodeURIComponent(ticker)}${tema ? "?tema=" + encodeURIComponent(tema) : ""}`); status(d.meta); fixHorizon(d.horizonty);
+    const d = await api(`firma/${encodeURIComponent(ticker)}${tema ? "?tema=" + encodeURIComponent(tema) : ""}`); status(d.meta); fixHorizon(d.horizonty); remember(d);
     const c = d.cisla, m = d.metriky, unit = d.mena ? " " + d.mena : "", verdict = h("p", { class: "verdikt" }), proc = h("p", { class: "velke" }), rows = h("div", { class: "karton" }), range = h("div", {}), hint = h("p", { class: "mute" }), knob = h("b", {}), score = h("strong", {}), bubble = h("div", { class: "bub velka" }, verdict, proc, hint, h("div", { class: "miera", role: "img", "aria-label": L`Hodnocení firmy ` + d.nazev }, h("i", {}, knob), h("div", {}, h("span", {}, L`ne`), score, h("span", {}, L`ano`))));
     // [věta, id vysvětlení, přesná hodnota do bubliny]
     const say = (...a) => { a = a.filter(Boolean); return a.length ? a.flatMap(([t, k, v], i) => [i ? ", " : "", tip(i ? t : t[0].toUpperCase() + t.slice(1), v ? h("strong", {}, v + " ") : null, INFO[k])]) : L`Údaje chybí.`; };
@@ -549,28 +615,30 @@ const pages = {
     };
     function draw() {
       const z = d.zavery[horizon], r = d.rozpeti[horizon], w = d.vahy[horizon];
-      put(verdict, N(z.zaver) + "."); put(proc, z.proc); put(hint, horizon === d.horizonty[0] ? L`Na měsíc dopředu převládá náhoda. Ber to jen jako orientaci.` : null);
+      const lost = d.bez_ucetnictvi && z.body == null; put(verdict, lost ? L`Teď nevím.` : N(z.zaver) + "."); put(proc, lost ? [L`Účetnictví firmy mi teď Yahoo neposlalo. Není to známka o firmě. `, h("button", { class: "odkaz", type: "button", onclick: route }, L`Zkusit znovu`)] : z.proc); put(hint, horizon === d.horizonty[0] ? L`Na měsíc dopředu převládá náhoda. Ber to jen jako orientaci.` : null);
       put(rows, d.znamky.map(k => h("div", { class: "znamka" + (w[k.id] ? "" : " mimo") }, h("strong", {}, k.nazev), h("span", { class: "slovo" }, k.slovo), h("span", { class: "duvod" }, why[k.id](), w[k.id] ? null : L` (na tuhle dobu se nepočítá)`))));
       put(range, chart([{ data: d.rada, color: "var(--s2)" }], { unit, cone: d.kolisavost != null && r && { lo: d.cena * (1 + r[0]), hi: d.cena * (1 + r[1]) }, label: L`Vývoj ceny za rok a pravděpodobné rozpětí` }));
       bubble.className = "bub velka " + (CLS[z.zaver] || ""); document.body.dataset.zaver = CLS[z.zaver] || ""; knob.hidden = z.body == null; knob.style.left = `${z.body ?? 0}%`; put(score, z.body == null ? L`Nevím` : L`${nf(z.body)} ze 100`);
     }
     const pick = horizons(d.horizonty, draw); draw();
     const buy = () => { const b = h("dialog", { class: "siroke", "aria-labelledby": "nakup-nadpis" }, closeX(() => b.close()), beforeBuy(d)), out = () => b.close(); b.onclick = e => { if (e.target === b) out(); }; addEventListener("hashchange", out, { once: true }); b.onclose = () => { removeEventListener("hashchange", out); b.remove(); }; document.body.append(b); b.showModal(); b.querySelector("input").focus(); };
+    const past = pastView(d), versus = versusView(d);
     const side = (t, l) => h("div", {}, h("h3", {}, t), l.length ? h("ul", {}, l.map(x => h("li", {}, x))) : h("p", { class: "mute" }, L`V číslech nic výrazného. Podívej se do zpráv.`));
     const tests = Object.entries(m.testy).length ? h("details", { class: "testy" }, h("summary", {}, L`Kontroly hospodaření`), h("ul", {}, Object.entries(m.testy).map(([t, v]) => h("li", {}, h("strong", {}, v == null ? L`Neznámé` : v ? L`Ano` : L`Ne`), " ", t))), h("p", { class: "mute small" }, m.rok ? L`Podle účetního roku končícího ${den(m.rok)}.` : "")) : null;
     const follow = h("button", { class: "btn line", onclick: async () => { follow.disabled = true; try { await withAccount(() => post("moje", { ticker: d.ticker, horizont: horizon, tema: d.tema })); follow.textContent = L`Sleduješ`; } catch (e) { follow.disabled = false; if (e.status !== 401) follow.textContent = e.message; } } }, L`Jen sledovat`);
     return [h("section", { class: "hero firmahl" }, h("div", { class: "wrap" }, h("p", { class: "zpet" }, d.tema ? h("a", { href: "#/tema/" + d.tema }, "← " + d.tema_nazev) : h("a", { href: "#/firmy" }, L`← Firmy`)), h("div", { class: "dvoj" },
-        h("div", {}, h("h1", {}, d.nazev), h("p", { class: "mute", style: "margin:0.5rem 0 1.875rem" }, [d.ticker, `${nf(d.cena, 2)}${unit}`, c.marketCap && L`hodnota firmy ${big(c.marketCap)}${unit}`].filter(Boolean).join(" · ")), pick,
+        h("div", {}, h("h1", {}, d.nazev), h("p", { class: "mute", style: "margin:0.5rem 0 0" }, [d.ticker, c.marketCap && L`hodnota firmy ${big(c.marketCap)}${unit}`].filter(Boolean).join(" · ")), h("p", { class: "cenovka" }, h("strong", {}, price(d.cena, d.mena)), move(d.zmena_1d), h("span", { class: "cap" }, dayName(d.cena_k))), pick,
           h("div", { class: "row" }, h("button", { class: "btn", "aria-haspopup": "dialog", onclick: () => buy() }, L`Než koupíš`), follow)), bubble))),
       sheet(banners(d.meta), tabs("firma", [
         [L`Rozbor`, [h("section", {}, head(L`Proč to říkám`), rows, tests, h("p", { class: "small", style: "margin-top:1.125rem" }, h("a", { href: "#/metoda" }, L`Jak to počítám`))), h("section", {}, h("div", { class: "zapas" }, side(L`Mluví pro`, d.pro), side(L`Mluví proti`, d.proti)))]],
-        [L`Vývoj ceny`, [h("section", {}, head(L`Kam se cena může dostat`, L`V osmi případech z deseti by měla skončit uvnitř vějíře. Kterým směrem, to neví nikdo.`), karton(range), h("p", { class: "mute small", style: "margin-top:1rem" }, tip(L`Jak přesné to je?`, INFO.rozpeti)))]],
+        [L`Vývoj ceny`, [past.box, h("section", {}, head(L`Kam se cena může dostat`, L`V osmi případech z deseti by měla skončit uvnitř vějíře. Kterým směrem, to neví nikdo.`), karton(range), h("p", { class: "mute small", style: "margin-top:1rem" }, tip(L`Jak přesné to je?`, INFO.rozpeti)))], past.load],
+        [L`Srovnat`, [versus.box], versus.load],
         [L`Zprávy`, [newsView(d), research("firma", d.ticker, d.tema, d.reserse, L`Co se ve firmě opravdu děje`, L`AI projde web: výsledky, zakázky, spory a hlavně důvody proti. Každé tvrzení doloží.`)]]]))];
   },
   async moje() {
     if (!account.jmeno) return [hero(h("h1", {}, L`Hlídám, co máš`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.875rem" }, L`Zapiš si koupené akcie. Uvidíš, jestli porážíš obyčejný světový fond, a ozvu se, když nastane chvíle rozmyslet si to.`),
       h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { if (await askLogin(true)) route(); } }, L`Založit účet`), h("button", { class: "btn line", onclick: async () => { if (await askLogin()) route(); } }, L`Přihlásit`)))];
-    const d = await api("moje"), t = d.souhrn, own = d.zaznamy.filter(z => z.typ === "mam"), watch = d.zaznamy.filter(z => z.typ === "sleduji"), sold = d.zaznamy.filter(z => z.typ === "prodano"), alerts = [...new Map(d.zaznamy.flatMap(z => z.upozorneni.map(u => [z.ticker + u.klic + (u.klic === "dan" ? "" : u.text), [z, u]])).reverse()).values()].reverse();
+    mineMemory = null; const d = await api("moje"), t = d.souhrn, own = d.zaznamy.filter(z => z.typ === "mam"), watch = d.zaznamy.filter(z => z.typ === "sleduji"), sold = d.zaznamy.filter(z => z.typ === "prodano"), alerts = [...new Map(d.zaznamy.flatMap(z => z.upozorneni.map(u => [z.ticker + u.klic + (u.klic === "dan" ? "" : u.text), [z, u]])).reverse()).values()].reverse();
     const change = (z, body) => async () => { await api("moje/" + z.id, { method: "PATCH", body: JSON.stringify(body) }); route(); }, del = z => h("button", { class: "odkaz", "aria-label": L`Smazat záznam ${z.nazev}`, onclick: async () => { if (confirm(L`Smazat záznam ${z.nazev}?`)) { await api("moje/" + z.id, { method: "DELETE" }); route(); } } }, L`Smazat`);
     const cell = (v, c) => h("div", { class: "n" }, v, h("span", { class: "cap" }, c)), name = z => h("div", {}, h("a", { href: "#/firma/" + z.ticker }, h("strong", {}, z.nazev)), h("span", { class: "cap" }, `${z.typ === "sleduji" ? L`Sleduješ od` : L`Koupeno`} ${den(z.datum)}` + (z.zdroj ? L`, načteno z ${z.zdroj.broker}` : L`, závěr při zápisu „${N(z.zaver)}“`)));
     const byFirm = list => [...list.reduce((m, z) => m.set(z.ticker, [...(m.get(z.ticker) || []), z]), new Map()).values()], total = (l, f) => l.every(z => f(z) != null) ? l.reduce((a, z) => a + f(z), 0) : null, count = n => `${n} ${n < 5 ? L`nákupy` : L`nákupů`}`;
@@ -578,10 +646,11 @@ const pages = {
     const many = (l, one, side) => l.length === 1 ? one(l[0]) : h("div", { class: "mam" }, h("div", {}, h("a", { href: "#/firma/" + l[0].ticker }, h("strong", {}, l[0].nazev)), h("span", { class: "cap" }, L`${count(l.length)} od ${den(l.map(z => z.datum).sort()[0])}`)), gains(l), h("details", { class: "nakupy" }, h("summary", {}, L`Jednotlivé nákupy`), l.sort((a, b) => a.datum < b.datum ? -1 : 1).map(z => { const e = one(z), first = e.firstChild; first.replaceChildren(h("strong", {}, den(z.datum) + (z.prodano ? L` až ${den(z.prodano)}` : ""))); return e; })));
     const funds = h("input", { type: "number", min: 0, step: "any", value: t.fondy || "", placeholder: "0", onchange: async () => { await post("nastaveni", { fondy: Math.max(0, +funds.value || 0) }); route(); } });
     const lead = t.zisk == null ? null : t.rozdil_kc >= 0 ? L`To je o ${kc(t.rozdil_kc)} víc, než kdyby stejné peníze šly ve stejné dny do světového fondu.` : L`Světový fond by za stejné peníze a stejnou dobu vydělal o ${kc(-t.rozdil_kc)} víc.`;
-    return [hero(h("p", { class: "mute velke" }, own.length ? L`Tvoje akcie teď mají hodnotu` : L`Tvoje akcie`), h("h1", {}, own.length ? kc(t.akcie) : L`Zatím nic nemáš`), lead ? h("p", { class: "velke", style: "margin-top:1.25rem" }, L`Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, L`Najdi firmu, otevři „Než koupíš“ a zvol „Koupeno, hlídej mi to“.`), own.length ? null : [finder(L`Kterou akcii máš?`), h("p", { class: "zkus" }, L`Máš je v XTB nebo na Trading 212?`, h("a", { href: "#/import" }, L`Načti je najednou`))],
+    return [hero(h("p", { class: "mute velke" }, own.length ? L`Tvoje akcie teď mají hodnotu` : L`Tvoje akcie`), h("h1", {}, own.length ? kc(t.akcie) : L`Zatím nic nemáš`), lead ? h("p", { class: "velke", style: "margin-top:1.25rem" }, L`Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, L`Najdi firmu a napiš, kolik kusů máš a odkdy. Cenu toho dne doplním.`), own.length ? null : [finder(L`Kterou akcii máš?`, (t, f) => addStock(f)), h("p", { class: "zkus" }, L`Máš je v XTB nebo na Trading 212?`, h("a", { href: "#/import" }, L`Načti je najednou`))],
         own.length ? h("div", { class: "trojice" }, h("div", {}, h("strong", {}, t.spatny_rok == null ? L`Neznámé` : kc(t.spatny_rok * t.celkem)), h("span", { class: "cap" }, L`ztráta ve špatném roce, zhruba jednom z deseti`)), h("div", {}, h("strong", {}, t.firem === 1 ? L`1 firma` : t.firem < 5 ? L`${t.firem} firmy` : L`${t.firem} firem`), h("span", { class: "cap" }, t.tema ? L`${pct(t.tema_podil, false)} v jednom tématu: ${t.tema}` : L`bez velké sázky na jedno téma`)), h("div", {}, h("strong", {}, pct(t.fondy / t.celkem || 0, false)), h("span", { class: "cap" }, L`tvých peněz je v širokých fondech`))) : null),
       sheet(tabs("moje", [[L`Přehled`, [alerts.length ? h("section", {}, head(L`Projdi si`), h("ul", { class: "pozor karton wait" }, [...alerts.reduce((m, [z, u]) => m.set(z.ticker, [...(m.get(z.ticker) || []), [z, u]]), new Map()).values()].map(l => h("li", {}, h("a", { href: "#/firma/" + l[0][0].ticker }, l[0][0].nazev), h("div", {}, l.map(([, u]) => h("p", {}, u.text))))))) : own.length ? h("section", {}, head(L`Nic nehoří`, L`Žádná z tvých podmínek se nenaplnila. Nedělat nic bývá správně.`)) : null,
-        own.length ? h("section", {}, head(L`Co máš`, null, go("#/import", L`Načíst od brokera`, true)), karton(byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? L`neznámé` : kc(z.hodnota), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`od nákupu`), cell(pct(z.trh), L`světový fond`), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
+        own.length ? growthView() : null,
+        own.length ? h("section", {}, head(L`Co máš`, null, h("div", { class: "row", style: "margin:0" }, h("button", { class: "btn", type: "button", "aria-haspopup": "dialog", onclick: () => addStock() }, L`Přidat akcii`), go("#/import", L`Načíst od brokera`, true))), karton(byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? L`neznámé` : kc(z.hodnota), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`od nákupu`), cell(pct(z.trh), L`světový fond`), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
           h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(L`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, L`Prodáno dnes`), del(z), z.bez_dane_od ? h("span", { class: "mute" }, L`Bez daně od ${den(z.bez_dane_od)}`) : null)))))) : null,
         watch.length ? h("section", {}, head(L`Co sleduješ`), karton(watch.map(z => h("div", { class: "mam" }, name(z), cell(N(z.zaver_ted) || L`neznámé`, L`dnešní závěr`), cell(pct(z.zisk), L`od uložení`), cell(pct(z.trh), L`světový fond`), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, L`Než koupíš`), del(z)))))) : null,
         sold.length ? h("section", {}, head(L`Prodané`), karton(byFirm(sold).map(l => many(l, z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, L`${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`výsledek`), cell(pct(z.trh), L`světový fond`), h("div", { class: "akce" }, del(z))))))) : null,
@@ -720,7 +789,7 @@ const pages = {
     return [hero(h("h1", {}, account.jmeno), h("p", { class: "velke mute", style: "margin-top:1.25rem" }, L`Tvoje akcie a rešerše vidíš jen po přihlášení k tomuhle účtu.`)),
       sheet(account.spravce ? await ownerTools() : null, h("section", { class: "ai" }, h("h2", {}, account.claude ? L`Claude je připojený` : L`Připoj si svého Clauda`), h("p", { style: "margin:0.75rem 0 1.375rem" }, account.claude ? L`Rešerše běží přes tvůj API klíč a platí se z tvého účtu.` : L`AI rešerše běží přes tvého vlastního Clauda. Zbytek aplikace funguje i bez něj.`),
         h("div", { class: "row" }, h("button", { class: account.claude ? "btn line" : "btn", onclick: act(askKey) }, account.claude ? L`Změnit klíč` : L`Připojit Clauda`), account.claude ? h("button", { class: "btn line", onclick: act(() => api("klic", { method: "DELETE" })) }, L`Odpojit`) : null)),
-        accountTools(), h("p", { style: "margin-top:2.25rem" }, h("button", { class: "btn line", onclick: act(async () => { await post("odhlaseni"); await loadAccount(); }) }, L`Odhlásit`)))];
+        accountTools(), h("p", { style: "margin-top:2.25rem" }, h("button", { class: "btn line", onclick: act(async () => { await post("odhlaseni"); localStorage.removeItem(RECENT); firmsMemory = mineMemory = null; await loadAccount(); }) }, L`Odhlásit`)))];
   },
 };
 pages.denik = pages.moje;
@@ -764,6 +833,83 @@ function dividendView() {
 }
 
 // Co se u firem stalo. Načítá se až po zobrazení stránky, protože se ptá na každou firmu zvlášť.
+// Cena za měsíc až pět let, na přání proti světovému trhu.
+const SPANS = [["1m", L`Měsíc`], ["6m", L`Půl roku`], ["1r", L`Rok`], ["5r", L`5 let`]], WORLD = "var(--s1)";
+const span = { doba: "1r", svet: false };
+const segment = (list, get, set, label) => { const el = h("div", { class: "seg", role: "group", "aria-label": label }, list.map(([k, t]) => h("button", { type: "button", "aria-pressed": String(k === get()), onclick: e => { set(k); [...el.children].forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); } }, t))); return el; };
+const legend = list => h("div", { class: "leg" }, list.map(([c, t, z]) => h("span", {}, h("i", { style: "background:" + c }), t, z == null ? null : [" ", h("strong", {}, moveText(z))])));
+function pastView(d) {
+  const out = h("div", { class: "karton" }, h("p", { class: "mute nacita", style: "padding:1.5rem 0" }, L`Stahuju ceny…`)); let turn = 0;
+  async function load() {
+    const me = ++turn; out.classList.add("nacita");
+    try {
+      const g = await api(`graf/${encodeURIComponent(d.ticker)}?obdobi=${span.doba}${span.svet ? "&proti=svet" : ""}`); if (me !== turn) return;
+      put(out, span.svet ? [legend([["var(--s2)", d.nazev, g.zmeny[0]], [WORLD, L`Světový trh`, g.zmeny[1]]]), chart([{ name: d.nazev, data: g.rady[0], color: "var(--s2)" }, { name: L`Světový trh`, data: g.rady[1], color: WORLD }], { label: L`Vývoj proti světovému trhu` }), h("p", { class: "mute small", style: "margin:0 0 1rem" }, L`Obojí začíná na stovce, je ve tvé měně a včetně dividend.`)]
+        : [legend([["var(--s2)", L`Za tu dobu`, g.zmena]]), chart([{ data: g.rada, color: "var(--s2)" }], { unit: g.mena ? " " + g.mena : "", label: L`Vývoj ceny` })]);
+    } catch (e) { if (me === turn) put(out, h("p", { style: "padding:1.5rem 0" }, e.message)); }
+    out.classList.remove("nacita");
+  }
+  const box = h("section", {}, head(L`Jak se cena vyvíjela`), h("div", { class: "ovladani" }, segment(SPANS, () => span.doba, k => { span.doba = k; load(); }, L`Období`), segment([[false, L`Jen cena`], [true, L`Proti světovému trhu`]], () => span.svet, k => { span.svet = k; load(); }, L`Srovnání`)), out);
+  return { box, load };
+}
+// Dvě firmy vedle sebe. U každého řádku je zvýrazněná ta, která vychází líp.
+function versusView(a) {
+  const out = h("div", { "aria-live": "polite" }), tips = h("p", { class: "zkus" }); let turn = 0;
+  const row = (t, x, y, show, better) => { const win = x == null || y == null || x === y || !better ? 0 : (better(x, y) ? 1 : 2); return h("tr", {}, h("th", { scope: "row" }, t), h("td", { class: win === 1 ? "lepsi" : "" }, x == null ? "–" : show(x, a)), h("td", { class: win === 2 ? "lepsi" : "" }, y == null ? "–" : show(y))); };
+  async function pick(ticker) {
+    const me = ++turn; put(out, h("p", { class: "velke mute nacita", style: "margin-top:2rem" }, L`Porovnávám…`));
+    try {
+      const [b, g] = await Promise.all([api("firma/" + encodeURIComponent(ticker)), api(`graf/${encodeURIComponent(a.ticker)}?obdobi=1r&proti=${encodeURIComponent(ticker)}`).catch(() => null)]); if (me !== turn) return;
+      const more = (x, y) => x > y, less = (x, y) => x < y, za = a.zavery[horizon], zb = b.zavery[horizon], who = (f, z) => h("th", { scope: "col" }, h("a", { href: "#/firma/" + f.ticker, class: "bub " + (CLS[z.zaver] || "") }, h("span", {}, f.nazev), h("strong", {}, N(z.zaver) + ".")));
+      put(out, h("div", { class: "karton duel" }, h("table", {}, h("thead", {}, h("tr", {}, h("td", {}, h("span", { class: "cap" }, SHORT[a.horizonty.indexOf(horizon)])), who(a, za), who(b, zb))), h("tbody", {},
+        row(L`Hodnocení`, za.body, zb.body, v => L`${nf(v)} ze 100`, more), a.znamky.map((k, i) => { const l = b.znamky[i]; return h("tr", {}, h("th", { scope: "row" }, k.nazev), [[k, l], [l, k]].map(([x, y]) => h("td", { class: x.body != null && y.body != null && x.slovo !== y.slovo && x.body > y.body ? "lepsi" : "" }, h("span", { class: "velke" }, x.slovo)))); }),
+        row(L`Cena za rok`, g?.zmeny[0], g?.zmeny[1], moveText, more), row(L`Největší propad za rok`, a.propad, b.propad, v => pct(v), more), row(L`Jak moc cena skáče za rok`, a.kolisavost, b.kolisavost, v => "±" + pct(v, false), less),
+        row(L`Růst tržeb`, a.cisla.revenueGrowth, b.cisla.revenueGrowth, v => pct(v), more), row(L`Ze stovky tržeb zbyde`, a.cisla.operatingMargins, b.cisla.operatingMargins, v => nf(v * 100), more), h("tr", {}, h("th", { scope: "row" }, L`Hodnota firmy`), [a, b].map(f => h("td", {}, f.cisla.marketCap == null ? "–" : `${big(f.cisla.marketCap)} ${f.mena || ""}`)))))),
+        g ? h("section", { style: "margin-top:2.5rem" }, h("h3", {}, L`Kdyby do obou šlo před rokem stejně`), h("div", { class: "karton" }, legend([["var(--s2)", a.nazev, g.zmeny[0]], [WORLD, b.nazev, g.zmeny[1]]]), chart([{ name: a.nazev, data: g.rady[0], color: "var(--s2)" }, { name: b.nazev, data: g.rady[1], color: WORLD }], { label: L`Vývoj obou firem za rok` }), h("p", { class: "mute small", style: "margin:0 0 1rem" }, L`Obojí začíná na stovce, je ve tvé měně a včetně dividend.`))) : null);
+    } catch (e) { if (me === turn) put(out, h("p", { class: "note err", style: "margin-top:1.5rem" }, e.message)); }
+  }
+  const load = async () => {
+    const all = (await tracked()).filter(f => f.ticker !== a.ticker), near = [...all.filter(f => a.tema && f.tema === a.tema), ...(a.tema ? [] : all.slice(0, 3))].slice(0, 4);
+    if (near.length) put(tips, a.tema ? L`Ze stejného tématu` : L`Třeba`, near.map(f => h("button", { type: "button", class: "odkaz", onclick: () => pick(f.ticker) }, f.nazev)));
+  };
+  return { load, box: h("section", {}, head(L`Srovnej ji s jinou`, L`Závěr, čísla i vývoj ceny vedle sebe.`), h("div", { class: "vyber-firmu" }, finder(L`S kterou firmou?`, pick, { skip: a.ticker }), tips), out) };
+}
+// Přidání akcie, kterou už člověk má: firma, den a počet kusů. Cenu toho dne doplní burza.
+function addStock(chosen) {
+  const box = h("div", { class: "okno-text pridat" }), d = h("dialog", { class: "okno uzke", "aria-labelledby": "pridat-nadpis" }, box), shut = () => d.close();
+  const title = () => h("h2", { id: "pridat-nadpis" }, L`Přidat akcii`);
+  const start = () => { const find = finder(L`Název firmy`, (t, f) => details(f)); put(box, title(), h("p", { class: "mute" }, L`Kterou firmu máš?`), find, closeX(shut)); if (d.open) find.querySelector("input").focus(); };
+  function details(f) {
+    const day = h("input", { type: "date", max: isoDay(), min: "1990-01-01", value: isoDay(), required: true }), count = h("input", { type: "number", min: 0, step: "any", inputmode: "decimal", placeholder: L`třeba 5` }), sum = h("input", { type: "number", min: 0.01, step: "any", inputmode: "decimal", required: true }), why = h("textarea", { maxlength: 1000, rows: 2 }), limit = h("input", { type: "number", min: 5, max: 90, value: 25 });
+    const info = h("p", { class: "cena-dne", "aria-live": "polite" }), msg = h("p", { class: "chyba", role: "alert" }), btn = h("button", { class: "btn" }, L`Přidat k mým akciím`); let unit = null, turn = 0, own = false, timer;
+    const count2 = () => { if (!own && unit && +count.value > 0) sum.value = Math.round(unit * count.value * 100) / 100; };
+    async function ask() {
+      const me = ++turn; unit = null; if (!day.value) return; put(info, h("span", { class: "mute nacita" }, L`Hledám cenu toho dne…`));
+      try { const p = await api(`cena/${encodeURIComponent(f.ticker)}?den=${day.value}`); if (me !== turn) return; unit = p.cena_kc; put(info, L`Jedna akcie stála ${den(p.den)} `, h("strong", {}, price(p.cena, p.mena)), p.mena !== CUR && unit ? L`, tedy ${kc(unit)}` : "", "."); count2(); }
+      catch (e) { if (me === turn) put(info, e.message); }
+    }
+    day.oninput = () => { clearTimeout(timer); timer = setTimeout(ask, 350); }; count.oninput = () => { own = false; count2(); }; sum.oninput = () => { own = true; };
+    put(box, title(), h("div", { class: "vybrana" }, faceOf(f.zavery?.[horizon]?.zaver), h("span", { class: "kdo" }, h("strong", {}, f.nazev), h("span", { class: "cap" }, f.ticker)), h("button", { type: "button", class: "odkaz", onclick: start }, L`Změnit`)),
+      h("form", { class: "uzky", onsubmit: async e => { e.preventDefault(); btn.disabled = true; msg.textContent = ""; try { await withAccount(() => post("moje", { ticker: f.ticker, typ: "mam", horizont: horizon, castka: +sum.value, datum: day.value, duvod: why.value, hranice: limit.value ? +limit.value : null })); shut(); lastTab.moje = 0; location.hash === "#/moje" ? route() : location.hash = "#/moje"; } catch (x) { if (x.status !== 401) msg.textContent = x.message; } btn.disabled = false; } },
+        h("div", { class: "dve" }, field(L`Kdy`, null, day), field(L`Kolik kusů`, null, count)), info, field(L`Kolik to stálo celkem (${CUR})`, L`Spočítám z kusů a ceny. Přesnou částku i s poplatky můžeš přepsat.`, sum),
+        h("details", { class: "nakupy" }, h("summary", {}, L`Důvod a hranice`), h("div", { class: "uzky" }, field(L`Proč zrovna tahle firma`, null, why), field(L`Kdy si to znovu rozmyslím`, L`Když cena klesne o tolik procent. Není to pokyn k prodeji.`, limit))), msg, h("div", {}, btn)), closeX(shut));
+    ask(); if (d.open) count.focus();
+  }
+  document.body.append(d); d.onclick = e => { if (e.target === d) shut(); }; addEventListener("hashchange", shut, { once: true }); d.onclose = () => { removeEventListener("hashchange", shut); d.remove(); };
+  tracked().then(l => { if (!l.length) fixHorizon(HORIZONS); chosen ? details(l.find(f => f.ticker === chosen.ticker) || chosen) : start(); d.showModal(); (box.querySelector(chosen ? "input[type=number]" : "input")).focus(); });
+}
+const HORIZONS = ["Krátce (měsíc)", "Středně (půl roku)", "Dlouze (rok a víc)"]; // stejné klíče jako na serveru
+// Hodnota akcií den po dni proti světovému fondu a tomu, co do nich šlo.
+function growthView() {
+  const out = h("div", { class: "karton" }, h("p", { class: "mute nacita", style: "padding:1.5rem 0" }, L`Skládám vývoj ze skutečných cen…`)), box = h("section", {}, head(L`Jak se tvým akciím daří`, L`Skutečné denní ceny ve tvé měně, včetně dividend.`), out);
+  api("vyvoj").then(g => {
+    if (g.dny.length < 5) { box.remove(); return; }
+    const line = i => g.dny.map(d => [d[0], d[i]]), end = g.dny.at(-1), rows = [["var(--s2)", L`Tvoje akcie`, 1], [WORLD, L`Světový fond`, 2], ["#b9bcb4", L`Vloženo`, 3]];
+    put(out, h("div", { class: "leg" }, rows.map(([c, t, i]) => h("span", {}, h("i", { style: "background:" + c }), t, " ", h("strong", {}, kc(end[i]))))), chart([...rows].reverse().map(([color, name, i]) => ({ name, color, data: line(i) })), { label: L`Vývoj hodnoty tvých akcií`, unit: " " + CUR, left: 74, fmt: v => v >= 1e6 ? nf(v / 1e6, 1) + L` mil.` : v >= 1e4 ? nf(v / 1e3) + L` tis.` : nf(v) }),
+      g.chybi ? h("p", { class: "mute small", style: "margin:0 0 1rem" }, L`U části nákupů neznám starší ceny, v grafu proto nejsou.`) : null);
+  }).catch(e => put(out, h("p", { style: "padding:1.5rem 0" }, e.message)));
+  return box;
+}
 function changesView() {
   const box = h("section", { "aria-live": "polite" }, head(L`Co je nového`, h("span", { class: "nacita" }, L`Procházím tvoje firmy…`)));
   const firm = (f, gone) => {
@@ -822,17 +968,30 @@ function reveal() {
 }
 if (!calm && matchMedia("(hover:hover)").matches) { let wait; addEventListener("pointermove", e => { if (wait) return; wait = requestAnimationFrame(() => { wait = 0;
   document.querySelectorAll(".kouka").forEach(g => { const b = g.getBoundingClientRect(), x = e.clientX - b.x - b.width / 2, y = e.clientY - b.y - b.height / 2, k = 6 / Math.max(Math.hypot(x, y), 60); g.querySelectorAll(".zornice").forEach(c => { c.style.transform = `translate(${x * k}px,${y * k}px)`; }); }); }); }, { passive: true }); }
+// Obrys stránky, než dorazí data: každá stránka má svůj tvar a u firmy je hned vidět, co člověk otevřel.
+let opened = null;
+function outline(name, args) {
+  const bar = (w, hgt, cls = "") => h("i", { class: "obrys " + cls, style: `width:${w};height:${hgt}`, "aria-hidden": "true" }), wait = h("p", { class: "cekani mute small", role: "status" }, L`Načítám aktuální data…`);
+  const row = () => h("div", { class: "obrys-radek" }, bar("38%", "1.375rem"), bar("7rem", "1.375rem"), bar("4.5rem", "1.375rem")), rows = n => h("div", { class: "karton" }, Array.from({ length: n }, row));
+  if (name === "firma") {
+    const code = (args[0] || "").toUpperCase(), f = opened?.ticker === code ? opened : recent().find(x => x.ticker === code);
+    return [h("section", { class: "hero firmahl" }, h("div", { class: "wrap" }, h("p", { class: "zpet" }, h("a", { href: "#/firmy" }, L`← Firmy`)), h("div", { class: "dvoj" }, h("div", {}, h("h1", {}, f?.nazev || code), h("p", { class: "mute", style: "margin-top:.5rem" }, code), f?.cena != null ? h("p", { class: "cenovka" }, h("strong", {}, price(f.cena, f.mena)), move(f.zmena_1d)) : h("p", { class: "cenovka" }, bar("9rem", "2rem")), bar("20rem", "2.75rem")), h("div", { class: "bub velka" }, bar("70%", "3.25rem"), bar("90%", "1.25rem"), bar("100%", ".625rem"), wait)))), sheet(rows(4))];
+  }
+  const title = { firmy: L`Kdo dnes obstál`, trendy: L`Trendy`, moje: L`Tvoje akcie`, skore: L`Jak se mi daří` }[name];
+  return [hero(title ? h("h1", {}, title) : bar("55%", "4.5rem"), h("div", { style: "margin-top:1.5rem" }, bar("32rem", "1.375rem")), wait), sheet(rows(6))];
+}
 async function route() {
   const me = ++turn; let name = "", args = [];
   try { [name = "", ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent); } catch { name = "?"; }
   const active = "#/" + ({ tema: "trendy", firma: "firmy", denik: "moje", import: "moje" }[name] || name);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === active ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.getElementById("hledat").style.visibility = ["", "firmy"].includes(name) ? "hidden" : "";
-  const known = Object.hasOwn(pages, name), slow = setTimeout(() => me === turn && !root.replaceChildren(hero(h("h1", { class: "nacita" }, L`Stahuju data…`), h("p", { class: "velke mute", style: "margin-top:1.25rem" }, L`Poprvé to může trvat i půl minuty.`))) && document.body.classList.remove("start"), 900);
+  const known = Object.hasOwn(pages, name), free = account.server && !account.jmeno, slow = setTimeout(() => { if (me !== turn || free) return; root.replaceChildren(...outline(name, args)); document.body.classList.remove("start"); scrollTo({ top: 0, behavior: "instant" }); }, 120);
+  const later = setTimeout(() => { const n = root.querySelector(".cekani"); if (me === turn && n) n.textContent = L`Server se po delší pauze rozjíždí, chvilku to potrvá.`; }, 6000);
   let view;
   try { view = account.server && !account.jmeno && !["pozvanka", "obnova", "soukromi"].includes(name) ? closed() : known ? await pages[name](...args) : [hero(h("h1", {}, L`Tahle stránka neexistuje`), h("p", { style: "margin-top:1.625rem" }, go("#/", L`Na začátek`)))]; }
   catch (e) { if (e.status === 401 && account.server) { await loadAccount(); if (!account.jmeno) { clearTimeout(slow); if (me === turn) route(); return; } } view = [hero(h("h1", {}, L`Tohle se nepovedlo`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, e.message), h("div", { class: "row" }, h("button", { class: "btn", onclick: route }, L`Zkusit znovu`), go("#/", L`Na začátek`, true)))]; }
-  clearTimeout(slow); if (me !== turn) return;
+  clearTimeout(slow); clearTimeout(later); if (me !== turn) return;
   if (name !== "firma") delete document.body.dataset.zaver;
   root.replaceChildren(...view.flat(3).filter(Boolean)); document.body.classList.remove("start"); scrollTo({ top: 0, behavior: "instant" }); reveal();
   if (!calm && root.animate) root.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.3,1)" });

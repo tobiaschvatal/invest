@@ -55,7 +55,7 @@ def test_nothing_without_login(net):
     for path in ("prehled", "firmy", "moje", "skore", "sprava", "ucet/data", "cokoli"):
         assert c.get("/api/" + path).status_code == 401, path
     assert c.post("/api/obnovit").status_code == 401
-    assert c.get("/api/zdravi").json() == {"ok": True} and c.get("/api/ucet").json()["server"] is True
+    assert c.get("/api/zdravi").json()["ok"] is True and c.get("/api/ucet").json()["server"] is True
     assert c.get("/").status_code == 200 and "Strict-Transport-Security" in c.get("/").headers
 
 

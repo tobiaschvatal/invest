@@ -161,6 +161,25 @@ def build(entries: list[dict], series: dict[str, pd.Series], world: pd.Series, f
         "kolisavost": vol, "spatny_rok": bad_year(vol), "tema": top[0] if top[1] > MAX_THEME else None, "tema_podil": top[1] or None}}
 
 
+def timeline(entries: list[dict], series: dict[str, pd.Series], world: pd.Series) -> dict:
+    """Jak se vyvíjela hodnota akcií, které teď držím, kolik jsem do nich vložil a kde by byl světový fond."""
+    known = [e for e in entries if growth(series.get(e["ticker"], pd.Series(dtype=float)), e["datum"]) and growth(world, e["datum"])]
+    if not known:
+        return {"dny": [], "chybi": len(entries)}
+    days = pd.DatetimeIndex(sorted(set(world.index).union(*(series[e["ticker"]].index for e in known))))
+    days = days[days >= pd.Timestamp(min(e["datum"] for e in known))]
+    own, fund, paid = (pd.Series(0.0, index=days) for _ in range(3))
+    for e in known:
+        start = pd.Timestamp(e["datum"])
+        for total, s in ((own, series[e["ticker"]]), (fund, world)):
+            path = s.reindex(s.index.union(days)).ffill().reindex(days)
+            total += (path / s.loc[:start].iloc[-1] * e["castka"]).where(days >= start, 0.0)
+        paid += pd.Series(np.where(days >= start, e["castka"], 0.0), index=days)
+    step = max(1, len(days) // 260)
+    keep = sorted({*range(0, len(days), step), len(days) - 1})
+    return {"dny": [[f"{days[i]:%Y-%m-%d}", round(float(own.iloc[i]), 2), round(float(fund.iloc[i]), 2), round(float(paid.iloc[i]), 2)] for i in keep], "chybi": len(entries) - len(known)}
+
+
 def before_buy(ticker: str, amount: float, series: dict[str, pd.Series], world: pd.Series, values: dict[str, float], funds: float) -> dict:
     """Co nákup udělá s celkem, ještě než se stane."""
     total = sum(values.values()) + funds

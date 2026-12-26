@@ -6,7 +6,7 @@
 
 | Stránka | K čemu je |
 |---|---|
-| Firmy | Kdo z 54 sledovaných firem dnes obstál. Hledat jde libovolnou firmu, kterou vede Yahoo Finance, i z pražské burzy |
+| Firmy | Kdo z 54 sledovaných firem dnes obstál. Filtr podle tématu a řazení. Našeptávač hledá od prvního písmene i s cenou a dnešním pohybem, v celém Yahoo Finance včetně pražské burzy |
 | Trendy | Deset témat proti světovému trhu |
 | Moje | Hodnota tvých akcií ve tvé měně, srovnání se světovým fondem, upozornění, co je u tvých firem nového, rozložení peněz podle oborů, zemí a měn a dividendy (po zdanění zatím jen podle českých daní, tedy při měně CZK). Nákupy načte z XTB a Trading 212 |
 | Plán | Šance dojít k cíli s obyčejným světovým fondem |
@@ -59,7 +59,7 @@ Každá rešerše je placená, orientační cena se ukáže pod výsledkem. AI d
 | Údaj | Zdroj | Obnova |
 |---|---|---|
 | Ceny a objemy | Yahoo Finance (mohou být zpožděné) | 30 minut |
-| Čísla firem | Yahoo Finance | denně |
+| Čísla firem | Yahoo Finance. Když odmítne souhrnný dotaz (na sdílených serverech běžné), složí se z výkazů, ceny a hledání | denně |
 | Zájem lidí | Wikipedie; když neodpovídá, objem obchodů | denně |
 | Kurzy měn | Yahoo Finance | 6 hodin |
 | Zprávy | Google News, posledních 30 dní | 30 minut |

@@ -88,7 +88,7 @@ def export(user: str) -> dict:
 
 def everything() -> dict:
     """Záloha celé databáze kromě přihlášení, pozvánek a údajů, které se stáhnou znovu."""
-    skip = ("prihlaseni.json", "pozvanky.json", "obnovy.json", "firmy.json", "zajem.json")
+    skip = ("prihlaseni.json", "pozvanky.json", "obnovy.json", "firmy.json", "zajem.json", "ceny.json")
     if pool := _pool():
         with pool.connection() as c:
             return {n: json.loads(v) for n, v in c.execute("SELECT nazev, hodnota FROM ulozeno ORDER BY nazev") if n not in skip}

@@ -190,26 +190,103 @@ def by_isin(isin: str) -> list[str]:
         return []
 
 
+YAHOO = "https://query1.finance.yahoo.com"
+# Souhrnný dotaz Yahoo sdíleným serverům často odmítá. Pak se na čtvrt hodiny přeskočí a použije se náhradní cesta.
+_summary = {"od": 0.0, "chyba": None}
+
+
+def _ask(url: str, **params) -> dict:
+    from yfinance.data import YfData
+
+    r = YfData().get(url, params=params, timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
+def _statements(ticker: str) -> dict:
+    """Výkazy za čtyři roky jedním dotazem. Vrací i měnu výkazů a poslední čtvrtletní stav dluhu, hotovosti a počtu akcií."""
+    wanted = {f"annual{x.replace(' ', '')}" for rows in STATEMENTS.values() for labels in rows.values() for x in labels}
+    extra = ["quarterlyNormalizedEBITDA", "annualEBITDA", "annualNormalizedEBITDA", "quarterlyTotalDebt", "annualTotalDebt",
+             "quarterlyCashCashEquivalentsAndShortTermInvestments", "annualCashCashEquivalentsAndShortTermInvestments", "quarterlyOrdinarySharesNumber"]
+    got = _ask(f"{YAHOO}/ws/fundamentals-timeseries/v1/finance/timeseries/{quote(ticker)}", symbol=ticker, type=",".join(sorted(wanted) + extra), period1=int(time.time()) - 6 * 365 * 86400, period2=int(time.time()))
+    rows, currency = {}, None
+    for x in got["timeseries"]["result"] or []:
+        name = x["meta"]["type"][0]
+        values = {v["asOfDate"]: float(v["reportedValue"]["raw"]) for v in x.get(name) or [] if v and v.get("reportedValue", {}).get("raw") is not None}
+        if values:
+            rows[name] = values
+            currency = currency or next((v.get("currencyCode") for v in x[name] if v and v.get("currencyCode")), None)
+    find = lambda x: rows.get("annual" + x.replace(" ", ""))
+    dates = sorted({d for labels in STATEMENTS["balance_sheet"].values() for x in labels for d in find(x) or ()}, reverse=True)[:4]
+    years: dict = {"datum": dates}
+    for part in STATEMENTS.values():
+        for key, labels in part.items():
+            row = next((v for x in labels if (v := find(x))), None)
+            years[key] = [] if row is None else [row.get(d) for d in dates]
+    last = lambda *names: next((v[max(v)] for n in names if (v := rows.get(n))), None)
+    return {"roky": years if dates else None, "mena": currency, "akcie": last("quarterlyOrdinarySharesNumber", "annualOrdinarySharesNumber"), "ebitda": year if (year := _last_year(rows.get("quarterlyNormalizedEBITDA"))) is not None else last("annualEBITDA", "annualNormalizedEBITDA"),
+            "totalDebt": last("quarterlyTotalDebt", "annualTotalDebt"),
+            "totalCash": last("quarterlyCashCashEquivalentsAndShortTermInvestments", "annualCashCashEquivalentsAndShortTermInvestments")}
+
+
+def _last_year(quarters: dict[str, float] | None) -> float | None:
+    """Součet posledních čtyř čtvrtletí, jen když na sebe navazují."""
+    days = sorted(quarters or {})[-4:]
+    if len(days) < 4 or (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days > 290:
+        return None
+    return sum(quarters[d] for d in days)
+
+
+def _spare(ticker: str, books: dict) -> dict:
+    """Základní údaje bez souhrnného dotazu: měna a cena z grafu, obor z hledání, zbytek z výkazů."""
+    import yfinance as yf
+
+    meta = _ask(f"{YAHOO}/v8/finance/chart/{quote(ticker)}", range="5d", interval="1d")["chart"]["result"][0]["meta"]
+    out = {"currency": meta.get("currency"), "longName": meta.get("longName"), "shortName": meta.get("shortName"), "financialCurrency": books.get("mena")}
+    try:
+        out["sector"] = next((x.get("sector") for x in yf.Search(ticker, max_results=5, news_count=0).quotes if x.get("symbol") == ticker), None)
+    except Exception:  # yfinance vyhazuje mnoho různých typů
+        pass
+    out |= {k: books.get(k) for k in ("ebitda", "totalDebt", "totalCash")}  # volnou hotovost počítá Yahoo jinak než výkazy, radši chybí
+    years = books.get("roky") or {}
+    sales, profit = years.get("trzby") or [None], years.get("ebit") or [None]
+    if len(sales) > 1 and sales[0] and sales[1]:
+        out["revenueGrowth"] = sales[0] / sales[1] - 1
+    if sales[0] and profit[0] is not None:
+        out["operatingMargins"] = profit[0] / sales[0]
+    # Tržní hodnotu jde spočítat jen u běžných akcií. Zahraniční zastupuje na burze certifikát, který má jiný počet kusů.
+    pence = {"GBp": "GBP", "ILA": "ILS", "ZAc": "ZAR"}
+    price, unit = meta.get("regularMarketPrice"), pence.get(meta.get("currency"), meta.get("currency"))
+    if price and books.get("akcie") and unit == books.get("mena") and "-" not in ticker:
+        out["marketCap"] = price / (100 if meta.get("currency") in pence else 1) * books["akcie"]
+    return {k: v for k, v in out.items() if v is not None}
+
+
 def _info(ticker: str) -> dict:
     import yfinance as yf
 
+    info: dict = {}
+    if time.time() > _summary["od"]:
+        try:
+            info = yf.Ticker(ticker).info or {}
+        except Exception as e:  # yfinance vyhazuje mnoho různých typů
+            _summary["chyba"] = type(e).__name__
+            if "RateLimit" in type(e).__name__ or "401" in str(e) or "429" in str(e):
+                _summary["od"] = time.time() + 900
+    out = {k: info[k] for k in INFO_KEYS if info.get(k) is not None}
+    if out.get("marketCap") is None and info.get("quoteType") in ("ETF", "MUTUALFUND", "INDEX", "CURRENCY", "CRYPTOCURRENCY"):
+        return out
     try:
-        t = yf.Ticker(ticker)
-        info = t.info or {}
-        out = {k: info[k] for k in INFO_KEYS if info.get(k) is not None}
-        if not out.get("marketCap"):
-            return out
-        frames = {name: getattr(t, name) for name in STATEMENTS}
-    except Exception:  # yfinance vyhazuje mnoho různých typů
-        return {}
-    dates = sorted(frames["balance_sheet"].columns, reverse=True)[:4]
-    years: dict = {"datum": [f"{d:%Y-%m-%d}" for d in dates]}
-    for name, rows in STATEMENTS.items():
-        df = frames[name].reindex(columns=dates)
-        for key, labels in rows.items():
-            row = next((df.loc[x] for x in labels if x in df.index), None)
-            years[key] = [] if row is None else [None if pd.isna(v) else float(v) for v in row]
-    return {**out, "roky": years} if dates else out
+        books = _statements(ticker)
+    except Exception as e:  # síť i nečekaný tvar odpovědi
+        _summary["chyba"] = f"výkazy {type(e).__name__}"
+        books = {}
+    if not (out.get("marketCap") and out.get("currency") and out.get("sector")):
+        try:
+            out = {**_spare(ticker, books), **out}
+        except Exception as e:
+            _summary["chyba"] = f"náhrada {type(e).__name__}"
+    return {**out, "roky": books["roky"]} if books.get("roky") and out.get("currency") else out
 
 
 def _rates(pairs: set[tuple[str, str]]) -> dict[tuple[str, str], float]:
@@ -252,10 +329,15 @@ def fundamentals(tickers: list[str]) -> dict[str, dict]:
     stored = storage.read("firmy.json", {})
     saved = {t: v for t, v in stored.items() if v.get("den") == today and v.get("sada") == INFO_KEYS and v.get("sector")}
     missing = [t for t in tickers if t not in saved]
-    new = {t: {**i, "den": today, "sada": INFO_KEYS} for t, i in fetch_info(missing).items()} if missing else {}
-    partial = {t: {**new.pop(t), "starsi": True} for t in [t for t, i in new.items() if not i.get("sector")]}  # bez oboru by se banka počítala jako běžná firma
-    if new:
-        storage.write("firmy.json", {**stored, **new})
+    new, partial = {}, {}
+    for i in range(0, len(missing), 9):  # po částech, ať se při výpadku nebo uspání serveru neztratí všechno
+        got = {t: {**v, "den": today, "sada": INFO_KEYS} for t, v in fetch_info(missing[i:i + 9]).items()}
+        partial |= {t: {**got.pop(t), "starsi": True} for t in [t for t, v in got.items() if not v.get("sector")]}  # bez oboru by se banka počítala jako běžná firma
+        if got:
+            new |= got
+            with storage.lock:
+                stored = {**storage.read("firmy.json", {}), **got}
+                storage.write("firmy.json", stored)
     # Když se dnešní údaje nepodaří stáhnout, poslouží poslední známé, nejvýš týden staré.
     week = (date.today() - timedelta(days=7)).isoformat()
     older = {t: {**v, "starsi": True} for t, v in stored.items() if v.get("den", "") >= week}
@@ -295,7 +377,41 @@ def search(query: str) -> dict:
         if out or funds:
             break
     seen = set()
-    return {"firmy": [f for f in out if not (f["ticker"] in seen or seen.add(f["ticker"]))], "fond": funds > 0 and not out}
+    out = [f for f in out if not (f["ticker"] in seen or seen.add(f["ticker"]))]
+    # Tatáž firma bývá i na malých burzách, kde se s ní skoro neobchoduje. Ukážou se, jen když jiná možnost není.
+    small = lambda f: f["ticker"].rpartition(".")[2] in SMALL_MARKETS and "." in f["ticker"]
+    return {"firmy": [f for f in out if not small(f)] or out, "fond": funds > 0 and not out}
+
+
+SMALL_MARKETS = {"F", "MU", "SG", "DU", "BE", "HM", "HA", "XD", "XC"}
+
+
+def last_moves(close: pd.DataFrame, volume: pd.DataFrame | None = None) -> dict[str, dict]:
+    """Poslední cena a změna proti předchozímu obchodnímu dni. Svátek na jedné burze se nesmí tvářit jako nulový pohyb."""
+    out = {}
+    for t in close:
+        s = close[t].dropna()
+        if volume is not None and t in volume:
+            days = volume.index[volume[t].fillna(0) > 0]
+            s = s[s.index.isin(days)] if len(s.index.intersection(days)) > 1 else s
+        if len(s):
+            out[t] = {"cena": float(s.iloc[-1]), "zmena_1d": float(s.iloc[-1] / s.iloc[-2] - 1) if len(s) > 1 and s.iloc[-2] > 0 else None, "cena_k": f"{s.index[-1]:%Y-%m-%d}"}
+    return out
+
+
+def quotes(tickers: list[str]) -> dict[str, dict]:
+    """Rychlý dotaz na poslední ceny pro našeptávač."""
+    import yfinance as yf
+
+    try:
+        raw = yf.download(list(tickers), period="10d", progress=False, auto_adjust=True)
+    except Exception as e:  # yfinance vyhazuje mnoho různých typů
+        raise SourceError(tx("Yahoo Finance neodpovídá.")) from e
+    if raw is None or raw.empty or "Close" not in raw:
+        raise SourceError(tx("Yahoo Finance nevrátilo žádné ceny."))
+    close = raw["Close"].dropna(axis=1, how="all")
+    close.index = pd.DatetimeIndex(close.index).tz_localize(None).normalize()
+    return last_moves(close)
 
 
 def _views(article: str, start: date, end: date) -> dict[str, float]:

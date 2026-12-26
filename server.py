@@ -5,6 +5,8 @@ import jazyk
 from jazyk import tx
 import json
 import logging
+import contextlib
+import contextvars
 import math
 import os
 import re
@@ -56,7 +58,9 @@ log = logging.getLogger("akcie")
 class Cache:
     """Čerstvá data; když zdroj vypadne, vrátí poslední známá i s časem stažení."""
 
-    def __init__(self):
+    def __init__(self, background: bool = False):
+        self.background, self.running = background, set()
+        self.worker = ThreadPoolExecutor(1)
         self.data: dict = {}
         self.locks: dict = {}
         self.guard = threading.Lock()
@@ -68,6 +72,9 @@ class Cache:
             old = self.data.get(key)
             if old and time.time() - old[1] < ttl:
                 return old
+            if old and old[1] and self.background and time.time() - old[1] < self.OLDEST:
+                self.later(key, fn)  # starší data hned, nová na pozadí
+                return old
             try:
                 self.data[key] = (fn(), time.time())
                 self.trim()
@@ -76,6 +83,28 @@ class Cache:
                     raise
                 log.warning("Zdroj %s neodpovídá, používám starší data.", key)
             return self.data.get(key) or old
+
+    OLDEST = 4 * 86400  # starší než čtyři dny už se neukazují, radši se počká
+
+    def later(self, key, fn):
+        """Obnova na pozadí, jedna po druhé, aby slabý server mezitím stíhal odpovídat."""
+        with self.guard:
+            if key in self.running:
+                return
+            self.running.add(key)
+        context = contextvars.copy_context()  # jazyk a měna patří k požadavku, ne k vláknu
+
+        def work():
+            try:
+                self.data[key] = (context.run(fn), time.time())
+                self.trim()
+            except Exception as e:  # výpadek zdroje nesmí shodit vlákno, zkusí se to při dalším dotazu
+                log.warning("Obnova %s se nepovedla: %s", key, type(e).__name__)
+            finally:
+                with self.guard:
+                    self.running.discard(key)
+
+        self.worker.submit(work)
 
     def trim(self, most: int = 300):
         """Paměť malého serveru není nafukovací, nejstarší údaje se zahodí."""
@@ -87,15 +116,24 @@ class Cache:
     def get_full(self, key, ttl, fn, full):
         """Neúplnou odpověď si pamatuje jen chvíli, aby výpadek zdroje neschoval údaje na půl dne."""
         old = self.data.get(key)
-        return self.get(key, ttl if not old or full(old[0]) else min(ttl, 300), fn)
+        return self.get(key, ttl if not old or full(old[0]) else min(ttl, 300 if len(key) > 2 else 45), fn)
 
     def expire(self):
         with self.guard:
             self.data = {k: (v, 0) for k, (v, _) in self.data.items()}
 
 
-cache = Cache()
-app = FastAPI(title="Naysay", docs_url=None, redoc_url=None)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_):
+    if not DEMO and provoz.on():
+        threading.Thread(target=wake_up, daemon=True).start()
+    yield
+
+
+cache = Cache(background=not DEMO)
+app = FastAPI(title="Naysay", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=provoz.hosts())
 COOKIE = "__Host-naysay" if provoz.on() else "naysay"  # předponu prohlížeč přijme jen přes šifrované spojení
@@ -186,13 +224,65 @@ def research_failed(_, e):
 
 # --- data ---------------------------------------------------------------
 
+def main_prices():
+    """Ceny sledovaných firem. Poslední se ukládají, aby je server měl hned po probuzení."""
+    got = feed.prices([*all_tickers(), BENCHMARK])
+    if not DEMO and time.time() - main_prices.saved > 7200:
+        main_prices.saved = time.time()
+        pack = lambda df: {t: [None if pd.isna(v) else float(f"{v:.6g}") for v in df[t]] for t in df}
+        try:
+            storage.write("ceny.json", {"kdy": time.time(), "dny": [f"{d:%Y-%m-%d}" for d in got[0].index], "ceny": pack(got[0]), "dny_objem": [f"{d:%Y-%m-%d}" for d in got[1].index], "objem": pack(got[1])})
+        except Exception as e:  # bez uložení se jen příště čeká déle
+            log.warning("Ceny se nepodařilo uložit: %s", type(e).__name__)
+    return got
+
+
+main_prices.saved = 0.0
+
+
+def wake_up():
+    """Po startu vrátí do paměti poslední známá data a nová dotáhne na pozadí."""
+    try:
+        old = storage.read("ceny.json", None)
+        if old and "ceny" not in cache.data:
+            cache.data["ceny"] = ((pd.DataFrame(old["ceny"], index=pd.to_datetime(old["dny"]), dtype=float), pd.DataFrame(old["objem"], index=pd.to_datetime(old["dny_objem"]), dtype=float)), old["kdy"])
+        firms_key, stored = ("info", *sorted(all_tickers())), storage.read("firmy.json", {})
+        week, today = (date.today() - timedelta(days=7)).isoformat(), date.today().isoformat()
+        known = {t: v for t in all_tickers() if (v := stored.get(t)) and v.get("den", "") >= week and v.get("sector")}
+        if len(known) > len(all_tickers()) * .8 and firms_key not in cache.data:
+            fresh = all(v["den"] == today for v in known.values()) and len(known) == len(all_tickers())
+            cache.data[firms_key] = ({t: known.get(t, {}) for t in sorted(all_tickers())}, time.time() if fresh else time.time() - 43201)
+        load_prices()
+        load_info(all_tickers())
+        with jazyk.using("CZK"):
+            in_own_currency(load_prices()[0])
+        load_attention()
+    except Exception as e:  # zahřátí je jen navíc
+        log.warning("Příprava dat po startu se nepovedla: %s", type(e).__name__)
+
+
 def load_prices(extra: str | None = None):
-    (px, _), at = cache.get("ceny", 1800, lambda: feed.prices([*all_tickers(), BENCHMARK]))
+    if extra and extra not in all_tickers():
+        (px, _), at = cache.get(("cena", extra), 1800, lambda: feed.prices([extra, BENCHMARK]))
+        if extra not in px:
+            raise HTTPException(404, tx("Ticker {0} jsem na Yahoo Finance nenašel.", extra))
+        return px, at
+    (px, _), at = cache.get("ceny", 1800, main_prices)
     if extra and extra not in px:
         (px, _), at = cache.get(("cena", extra), 1800, lambda: feed.prices([extra, BENCHMARK]))
         if extra not in px:
             raise HTTPException(404, tx("Ticker {0} jsem na Yahoo Finance nenašel.", extra))
     return px, at
+
+
+def last_price(ticker: str, info: dict | None = None) -> dict:
+    """Poslední cena v měně burzy a pohyb za poslední obchodní den, z už stažených dat."""
+    for key in ("ceny", ("cena", ticker)):
+        old = cache.data.get(key)
+        if old and ticker in old[0][0]:
+            px, volume = old[0]
+            return {**sources.last_moves(px[[ticker]], volume).get(ticker, {}), "mena": portfolio.currency_of(ticker, info)}
+    return {}
 
 
 def in_own_currency(px, info=None):
@@ -213,10 +303,16 @@ def load_info(tickers):
 
 def load_attention():
     articles = sorted({a for t in THEMES.values() for a in t["wiki"]})
+    if time.time() < load_attention.wait:
+        return pd.DataFrame(), None
     try:
         return cache.get("zajem", 900, lambda: feed.pageviews(articles))
     except sources.SourceError:
+        load_attention.wait = time.time() + 600  # nenaléhat, objem obchodů zatím poslouží
         return pd.DataFrame(), None
+
+
+load_attention.wait = 0.0
 
 
 def load_news(query):
@@ -252,9 +348,29 @@ def research_of(user: dict | None, key: str) -> dict | None:
     return storage.research(uid(user), in_lang(key))
 
 
+def ready(name: str, make):
+    """Hotový výpočet platí, dokud se nezmění data pod ním. Na slabém serveru je přepočítávání při každém otevření znát."""
+    when = tuple(cache.data[k][1] if k in cache.data else None for k in ("ceny", ("info", *sorted(all_tickers())), "zajem", ("kurzy", jazyk.base())))
+    key = (name, jazyk.lang(), jazyk.base())
+    old = ready.done.get(key)
+    if old and old[0] == when and None not in when[:2]:
+        return old[1]
+    value = make()
+    after = tuple(cache.data[k][1] if k in cache.data else None for k in ("ceny", ("info", *sorted(all_tickers())), "zajem", ("kurzy", jazyk.base())))
+    ready.done[key] = (after, value)
+    return value
+
+
+ready.done = {}
+
+
 def theme_states() -> tuple[dict[str, dict], dict]:
+    return ready("temata", _theme_states)
+
+
+def _theme_states() -> tuple[dict[str, dict], dict]:
     """Stav všech témat. Zájem se u všech měří stejně, aby se dala na mapě srovnat."""
-    (px, volume), _ = cache.get("ceny", 1800, lambda: feed.prices([*all_tickers(), BENCHMARK]))
+    (px, volume), _ = cache.get("ceny", 1800, main_prices)
     kc = in_own_currency(px)
     views, _ = load_attention()
     measured = {k: sc.attention(views[cols]) if (cols := [a for a in th["wiki"] if a in views]) else (None, None) for k, th in THEMES.items()}
@@ -290,6 +406,7 @@ def firm_row(ticker, theme, px, info, ph):
         "znamky": [{"id": k, "nazev": tx(n), "body": g[k], "slovo": sc.word(g[k], k)} for k, n in sc.GRADES.items()],
         "zavery": {h: dict(zip(("zaver", "body"), sc.verdict(g, ph, h, bool(theme)))) | {"proc": sc.explain(g, ph, h, bool(theme))} for h in sc.HORIZONS},
         "zmena_3m": sc.change(px[ticker], 63) if ticker in px else None,
+        **{"cena": None, "zmena_1d": None, "cena_k": None, "mena": None, **last_price(ticker, i)},
     }, g, m
 
 
@@ -312,6 +429,11 @@ def overview(user: Visitor):
 
 @app.get("/api/firmy")
 def firms():
+    load_prices(), load_attention(), load_info(all_tickers())  # ať se pozná, že jsou novější data
+    return ready("firmy", _firms)
+
+
+def _firms():
     px, at = load_prices()
     states, _ = theme_states()
     info, iat = load_info(all_tickers())
@@ -334,16 +456,68 @@ def theme(key: str, user: Visitor):
     px, at = load_prices()
     states, source = theme_states()
     info, _ = load_info(all_tickers())
-    st = states[key]
+    st, kc = states[key], in_own_currency(px, info)
     tickers = [t for t, _, _ in THEMES[key]["firmy"] if t in px]
     basket = pd.Series(dtype=float)
     if tickers and st["rada"]:
         p = px[tickers].loc[st["rada"][0][0]:].dropna(axis=1, how="any")
         if len(p) and p.shape[1]:
             basket = (p / p.iloc[0]).mean(axis=1).iloc[::5] * 100
-    return clean({**st, "rada_cena": series(basket, 0), "firmy": [firm_row(t, key, in_own_currency(px, info), info, st["faze"])[0] for t in tickers],
+    return clean({**st, "rada_cena": series(basket, 0), "firmy": [firm_row(t, key, kc, info, st["faze"])[0] for t in tickers],
                   "horizonty": list(sc.HORIZONS), **load_news(THEMES[key]["dotaz"]), "meta": {**price_meta(px, at), "zajem": source},
                   "reserse": research_of(user, f"tema:{key}")})
+
+
+@app.get("/api/kurzy")
+def quotes(t: str):
+    """Ceny k firmám z našeptávače, které nejsou mezi sledovanými."""
+    tickers = sorted({x for x in t.upper().split(",") if TICKER.match(x)})[:8]
+    if not tickers:
+        return {}
+    got, _ = cache.get(("kurz", *tickers), 900, lambda: feed.quotes(tickers))
+    return clean({k: {**v, "mena": portfolio.currency_of(k)} for k, v in got.items()})
+
+
+SPANS = {"1m": 31, "6m": 183, "1r": 366, "5r": 1827}
+
+
+@app.get("/api/graf/{ticker}")
+def graph(ticker: str, obdobi: Literal["1m", "6m", "1r", "5r"] = "1r", proti: str | None = None):
+    """Vývoj ceny. Proti jiné firmě nebo světovému trhu (proti=svet) se obojí převede na měnu člověka a začne na stovce."""
+    names = [x.upper() for x in (ticker, proti) if x and x != "svet"]
+    if not all(TICKER.match(x) for x in names):
+        raise HTTPException(400, tx("Ticker obsahuje nepovolené znaky."))
+    since = date.today() - timedelta(days=SPANS[obdobi])
+    hist, cur = price_history(sorted(set(names)), since.isoformat())
+    if names[0] not in hist or len(hist[names[0]].dropna()) < 2:
+        raise HTTPException(404, tx("Ticker {0} jsem na Yahoo Finance nenašel.", names[0]))
+    thin = lambda s: s if len(s) < 400 else pd.concat([s.iloc[:-1:5], s.iloc[-1:]])
+    if not proti:
+        s = hist[names[0]].dropna().loc[pd.Timestamp(since):]
+        return clean({"rada": series(thin(s)), "mena": cur[names[0]], "zmena": float(s.iloc[-1] / s.iloc[0] - 1) if len(s) > 1 else None})
+    a = portfolio.in_base(hist, names[0], cur[names[0]])
+    b = portfolio.in_base(hist, BENCHMARK, "USD") if proti == "svet" else portfolio.in_base(hist, names[1], cur[names[1]])
+    both = pd.DataFrame({"a": a, "b": b}).ffill().dropna().loc[pd.Timestamp(since):]
+    if len(both) < 2:
+        raise HTTPException(404, tx("Pro srovnání chybí ceny."))
+    both = both / both.iloc[0] * 100
+    return clean({"rady": [series(thin(both["a"]), 1), series(thin(both["b"]), 1)], "zmeny": [float(both[c].iloc[-1] / 100 - 1) for c in both], "od": f"{both.index[0]:%Y-%m-%d}"})
+
+
+@app.get("/api/cena/{ticker}")
+def price_on(ticker: str, den: date):
+    """Kolik stála jedna akcie v den nákupu, bez dividend a přepočtená na dnešní počet akcií."""
+    ticker = ticker.upper()
+    if not TICKER.match(ticker):
+        raise HTTPException(400, tx("Ticker obsahuje nepovolené znaky."))
+    past(den)
+    start = (den - timedelta(days=12)).isoformat()
+    close = cache.get(("cenydne", ticker, start), 21600, lambda: feed.payouts(ticker, start))[0]["ceny"].loc[: pd.Timestamp(den)]
+    if not len(close):
+        raise HTTPException(404, tx("Pro tenhle den cenu neznám. Napiš ji podle výpisu."))
+    hist, cur = price_history([ticker], den.isoformat())
+    own = portfolio.in_base(hist.drop(columns=ticker, errors="ignore").join(close.rename(ticker), how="outer").ffill(), ticker, cur[ticker]).loc[: pd.Timestamp(den)]
+    return clean({"cena": float(close.iloc[-1]), "mena": cur[ticker], "den": f"{close.index[-1]:%Y-%m-%d}", "cena_kc": float(own.iloc[-1]) if len(own) else None})
 
 
 @app.get("/api/hledat")
@@ -372,11 +546,10 @@ def firm_data(ticker, theme_key):
     ph = None
     if theme_key:
         ph = theme_states()[0][theme_key]["faze"]
-    info, iat = load_info(all_tickers())
-    if ticker not in all_tickers():
-        own, iat = load_info([ticker])
-        info = {**info, **own}
-    kc = in_own_currency(px, info)
+    every = cache.data.get(("info", *sorted(all_tickers())))
+    # Kvůli jedné firmě se nečeká na účetnictví všech ostatních.
+    info, iat = load_info(all_tickers()) if ticker in all_tickers() and every and every[0].get(ticker) else load_info([ticker])
+    kc = in_own_currency(px[[ticker, BENCHMARK]] if BENCHMARK in px else px, info)
     row, g, m = firm_row(ticker, theme_key, kc, info, ph)
     return ticker, px, at, info.get(ticker, {}), iat, row, g, ph, m, kc
 
@@ -387,7 +560,7 @@ def firm(ticker: str, user: Visitor, tema: str | None = None):
     s = px[ticker].dropna()
     pro, con = sc.reasons(ticker, kc, BENCHMARK, m, g, ph)
     return clean({
-        **row, "pro": pro, "proti": con, "cena": float(s.iloc[-1]), "mena": info.get("currency"),
+        **row, "bez_ucetnictvi": not info.get("roky"), "pro": pro, "proti": con, "cena": float(s.iloc[-1]), "mena": info.get("currency") or row["mena"],
         "faze_nazev": tx(sc.PHASES[ph][0]) if ph else None,
         "rada": series(s.iloc[-252:]),
         "rozpeti": {h: sc.price_range(s, d) for h, d in sc.HORIZONS.items()},
@@ -532,7 +705,9 @@ def no_cookie() -> JSONResponse:
 
 @app.get("/api/zdravi")
 def health():
-    return {"ok": True}  # databázi záměrně nebudí
+    firms_info = cache.data.get(("info", *sorted(all_tickers())))
+    return {"ok": True, "ucetnictvi": sum(bool(v.get("roky")) for v in firms_info[0].values()) if firms_info else None, "ceny": iso(cache.data["ceny"][1]) if "ceny" in cache.data else None,
+            "posledni_chyba": sources._summary["chyba"]}  # databázi záměrně nebudí
 
 
 # --- správa pozvaných ----------------------------------------------------
@@ -664,7 +839,10 @@ def past(d: date | None) -> date:
 def price_history(tickers: list[str], since: str) -> tuple[pd.DataFrame, dict[str, str | None]]:
     """Ceny a kurzy v původních měnách. Začíná o dva roky dřív, aby šlo spočítat riziko."""
     start = min(pd.Timestamp(since) - pd.Timedelta(days=10), pd.Timestamp.today() - pd.DateOffset(years=2)).date().isoformat()
-    info, _ = load_info(sorted(tickers)) if set(tickers) - set(all_tickers()) else load_info(all_tickers())
+    others = sorted(set(tickers) - set(all_tickers()))
+    info = load_info(all_tickers())[0] if len(others) < len(tickers) else {}
+    if others:  # po jedné sdílí paměť se stránkou firmy, víc najednou je rychlejší jedním dotazem
+        info = {**info, **(load_info(others)[0] if len(others) > 2 else {k: v for t in others for k, v in load_info([t])[0].items()})}
     cur = {t: portfolio.currency_of(t, info.get(t)) for t in tickers}
     need = sorted({*tickers, BENCHMARK, *filter(None, map(portfolio.pair, ["USD", *cur.values()]))})
     hist, _ = cache.get(("historie", start, *need), 1800, lambda: feed.history(need, start))
@@ -756,6 +934,16 @@ def get_mine(user: User):
     order = {"mam": 0, "sleduji": 1, "prodano": 2}
     view["zaznamy"].sort(key=lambda r: (order[r["typ"]], -len(r["upozorneni"]), -(r["hodnota"] or 0)))
     return clean(view)
+
+
+@app.get("/api/vyvoj")
+def growth_in_time(user: User):
+    """Hodnota dnešních akcií den po dni a co by za stejné peníze udělal světový fond."""
+    entries = [e for e in journal(user) if e["typ"] == "mam" and e.get("castka")]
+    if not entries:
+        return {"dny": []}
+    held, world = own_series(sorted({e["ticker"] for e in entries}), min(e["datum"] for e in entries))
+    return clean(portfolio.timeline(entries, held, world))
 
 
 @app.get("/api/rozlozeni")
