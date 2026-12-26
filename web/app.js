@@ -183,12 +183,19 @@ function modal(d, close, submit) {
   });
 }
 const greet = async done => { const ok = await done; if (ok) welcome(); return ok; };
-function askLogin(fresh = false, invite = "") {
-  const d = byId("prihlaseni"), mode = f => { fresh = f; byId("prihlas-nadpis").textContent = f ? L`Založit účet` : L`Přihlášení`; d.querySelector(".btn").textContent = f ? L`Založit účet` : L`Přihlásit`;
-    byId("prihlas-prepnout").textContent = f ? L`Už účet mám` : L`Nemám účet, založit`; byId("heslo-rada").hidden = !f; byId("prihlas-prepnout").hidden = account.server && !invite; byId("heslo").autocomplete = f ? "new-password" : "current-password"; d.querySelector("[role=alert]").textContent = ""; };
-  mode(fresh); byId("prihlas-prepnout").onclick = () => mode(!fresh);
-  return greet(modal(d, "prihlas-zavrit", () => post(fresh ? "registrace" : "prihlaseni", { jmeno: byId("jmeno").value, heslo: byId("heslo").value, ...(fresh && invite ? { pozvanka: invite } : {}) })));
+function askLogin(fresh = false, invite = null) {
+  const d = byId("prihlaseni"), code = byId("kod"), byInvite = invite != null, art = d.querySelector(".okno-obr");
+  const mode = f => { fresh = f; byId("prihlas-nadpis").textContent = byInvite ? L`Vítej v Naysay` : f ? L`Založit účet` : L`Přihlášení`; d.querySelector(".btn").textContent = f ? L`Založit účet` : L`Přihlásit`;
+    byId("prihlas-prepnout").textContent = f ? L`Už účet mám` : L`Nemám účet, založit`; byId("heslo-rada").hidden = !f; byId("prihlas-prepnout").hidden = account.server && !byInvite; byId("heslo").autocomplete = f ? "new-password" : "current-password"; d.querySelector("[role=alert]").textContent = "";
+    byId("kod-pole").hidden = code.disabled = !(f && byInvite); };
+  code.value = invite || ""; mode(fresh); byId("prihlas-prepnout").onclick = () => { invite = null; mode(!fresh); };
+  // postavička se dívá, co píšeš, a u hesla zavře oči
+  put(art, pic(face(70, 18, 1.6, 6, 0, { cls: "kouka" }))); art.className = "okno-obr go"; d.onfocusin = null;
+  d.addEventListener("focusin", e => art.classList.toggle("tajne", e.target.type === "password"));
+  const done = modal(d, "prihlas-zavrit", () => post(fresh ? "registrace" : "prihlaseni", { jmeno: byId("jmeno").value, heslo: byId("heslo").value, ...(fresh && byInvite ? { pozvanka: code.value.trim() } : {}) }));
+  (byInvite && !invite ? code : byId("jmeno")).focus(); return greet(done);
 }
+const useInvite = async (code = "") => { if (await askLogin(true, code)) goMine(); };
 // Uvítání po přihlášení: logo zavrtí hlavou, tečka změní barvu z růžové na limetkovou, zaplní obrazovku a pozdraví. Kliknutím nebo klávesou se přeskočí.
 async function welcome() {
   if (calm || !document.body.animate) return;
@@ -208,23 +215,22 @@ async function welcome() {
     await play(box, [{ transform: "none" }, { transform: "translateY(-100%)" }], 420, "cubic-bezier(.7,0,.2,1)", 420);
   } finally { removeEventListener("keydown", end); box.remove(); }
 }
+byId("ucet").onclick = async e => { if (account.jmeno) return; e.preventDefault(); if (await askLogin()) route(); };
 const askKey = () => modal(byId("klic"), "klic-zavrit", () => post("klic", { klic: byId("klic-hodnota").value }));
 const goMine = () => { location.replace("#/moje"); };
 // Naysay na internetu je jen pro pozvané, bez přihlášení se ukáže tohle.
 function closed() {
-  const login = line => h("button", { class: "btn" + (line ? " line" : ""), onclick: async () => { if (await askLogin()) route(); } }, L`Přihlásit`);
-  return [h("section", { class: "hero uvod" }, h("div", { class: "wrap" }, h("div", {}, h("h1", {}, L`Než koupíš, zeptej se.`), h("p", { class: "velke" }, L`Naysay ti dá druhý názor na akcii a pohlídá, co už máš. Zatím je jen pro pozvané.`),
-      h("div", { class: "row" }, login(), go("#/pozvanka", L`Mám pozvánku`, true)), h("p", { class: "zkus" }, L`Zapomenuté heslo? Napiš tomu, kdo tě pozval, pošle ti odkaz na nové.`)),
-      h("div", { class: "rozhovor" }, ask(L`Mám koupit akcii, o které všichni mluví?`), answer(NO, L`Cena je vysoká a hodně skáče.`), ask(L`A zdravou firmu za rozumnou cenu?`), answer(GO, L`Nejdřív si ale projdi, co mluví proti.`)))),
-    sheet(h("section", {}, head(L`Tip dostaneš všude. Tady dostaneš i brzdu.`), h("div", { class: "dukazy" },
-        show(L`Řekne i ne.`, L`Drahá nebo rozkolísaná firma neprojde, i když o ní všichni píšou.`, sample(h("span", { class: "cap" }, L`Příklad`), h("strong", { class: "v" }, L`Mluví proti`), h("p", {}, L`Cena velmi kolísá. Zisk není krytý hotovostí.`))),
-        show(L`Ukáže ztrátu v penězích.`, L`Dřív než výdělek uvidíš, kolik by tě stál špatný rok. A kolik by stál obyčejný fond.`, sample(h("span", { class: "cap" }, L`Příklad: vložíš ${kc(10000 * STEP)} a přijde špatný rok`), bars(4000 * STEP, 1600 * STEP, L`Jedna firma`))),
-        show(L`Hlídá, co už máš.`, L`Napíšeš, proč kupuješ a kdy si to rozmyslíš. Když ta chvíle přijde, připomene ti to.`, sample(h("span", { class: "cap" }, L`Příklad`), h("strong", { class: "v" }, L`Je 27 % pod nákupem.`), h("p", {}, L`Tvoje hranice byla 25 %. Platí ještě tvůj důvod ke koupi?`))),
-        show(L`Počítá vlastní chyby.`, L`Každý závěr se uloží a už se nemění. Časem uvidíš, jestli má cenu mě poslouchat.`, sample(h("strong", { class: "v" }, L`Vyšlo to?`), h("p", {}, L`Po měsíci, půl roce a roce porovnám každý závěr se světovým trhem.`))))),
-      h("section", {}, head(L`Jak začít`), steps([
-        [L`Založ si účet`, L`Stačí jméno, heslo a pozvánka. E-mail nechci.`, go("#/pozvanka", L`Mám pozvánku`)],
-        [L`Přidej, co máš`, L`Nákupy z XTB a Trading 212 přečtu sám. Nebo jen napiš firmu, o které přemýšlíš.`],
-        [L`Rozhoduj se s čísly`, L`U každé firmy uvidíš, co mluví pro, co proti a o kolik můžeš přijít.`]])))];
+  const invite = () => h("button", { class: "btn", type: "button", onclick: () => useInvite() }, L`Mám pozvánku`);
+  const ex = (nazev, z, body, proc) => ({ nazev, z, body, proc, meta: L`Příklad` });
+  return [intro(h("p", { class: "stitek" }, h("i", {}), L`Zatím jen pro pozvané`), L`Naysay ti dá druhý názor na akcii a pohlídá, co už máš.`,
+      h("div", { class: "row" }, invite(), h("button", { class: "btn line", type: "button", onclick: async () => { if (await askLogin()) route(); } }, L`Přihlásit`)), h("p", { class: "zkus" }, L`Zapomenuté heslo? Napiš tomu, kdo tě pozval, pošle ti odkaz na nové.`)),
+    h("div", { class: "wrap" }, stage([ex(L`Firma, o které všichni píšou`, NO, 31, L`Cena je vysoká a hodně skáče.`), ex(L`Dobrá firma, ale drahá`, WAIT, 55, L`Firma je zdravá, jen za ni teď zaplatíš moc.`), ex(L`Zdravá firma za rozumnou cenu`, GO, 74, L`Nejdřív si ale projdi, co mluví proti.`)])),
+    sheet(proof(),
+      h("section", {}, head(L`Jak začít`), story([
+        [L`Založ si účet`, L`Stačí jméno, heslo a pozvánka. E-mail nechci.`, "go", () => h("div", { class: "list" }, h("span", { class: "cap" }, L`Kód pozvánky`), h("b", { class: "kod" }, "•••• •••• ••••"), h("span", { class: "btn" }, L`Založit účet`))],
+        [L`Přidej, co máš`, L`Nákupy z XTB a Trading 212 přečtu sám. Nebo jen napiš firmu, o které přemýšlíš.`, "wait", () => h("div", { class: "list" }, h("span", { class: "cap" }, L`Příklad`), [["Coca-Cola", 12400], ["Pfizer", 8100], ["ČEZ", 21600]].map(([n, v]) => h("p", { class: "radek" }, h("strong", {}, n), h("span", {}, kc(v * STEP)))))],
+        [L`Rozhoduj se s čísly`, L`U každé firmy uvidíš, co mluví pro, co proti a o kolik můžeš přijít.`, "no", () => h("div", { class: "list" }, h("span", { class: "cap" }, L`Příklad`), h("p", { class: "radek" }, h("strong", {}, L`Mluví pro`), h("span", {}, "3")), h("p", { class: "radek" }, h("strong", {}, L`Mluví proti`), h("span", {}, "5")), h("p", { class: "radek" }, h("strong", {}, L`Špatný rok`), h("span", {}, kc(-4000 * STEP))))]]))),
+    h("section", { class: "wrap" }, h("div", { class: "konec" }, h("div", {}, h("h2", {}, L`Než koupíš, zeptej se.`), invite()), pic(face(96, 34, 1.5, 0, 0, { cls: "kouka" }))))];
 }
 // Vstup s kódem z odkazu. Kód se po použití z adresy smaže.
 function codePage(title, text, code, label, button, run) {
@@ -267,7 +273,7 @@ async function withAccount(run) {
   }
 }
 const newsView = d => h("section", {}, h("div", { class: "nad" }, h("h2", {}, L`Poslední zprávy`)), d.chyba ? h("p", { class: "mute" }, d.chyba) : !d.zpravy.length ? h("p", { class: "mute" }, L`Za posledních 30 dní jsem nic nenašel.`)
-  : d.zpravy.map(n => h("div", { class: "zprava" }, h("a", { href: safe(n.url), target: "_blank", rel: "noopener noreferrer" }, n.titulek), h("span", { class: "cap" }, [n.zdroj, den(n.datum)].filter(Boolean).join(" · ")))));
+  : karton(d.zpravy.map(n => h("div", { class: "zprava" }, h("a", { href: safe(n.url), target: "_blank", rel: "noopener noreferrer" }, n.titulek), h("span", { class: "cap" }, [n.zdroj, den(n.datum)].filter(Boolean).join(" · "))))));
 
 // Hledání firmy s našeptávačem. Jde ovládat myší i šipkami.
 let searches = 0;
@@ -350,7 +356,7 @@ function firmGroups(list, inTheme) {
   return [GO, WAIT, NO, NONE].map((v, i) => {
     const g = sorted(list, v), n = inTheme ? 20 : i ? 5 : 20;
     if (!g.length) return i ? null : h("div", { class: "skupina" }, h("h3", {}, h("b", { class: "go" }, N(GO)), h("span", {}, "0")), h("p", { class: "mute" }, L`Na tuhle dobu dnes neobstála žádná. I to je odpověď.`));
-    return h("div", { class: "skupina" }, h("h3", {}, h("b", { class: CLS[v] }, N(v)), h("span", {}, String(g.length))), i && !inTheme ? null : firmHead(), g.slice(0, n).map(f => firmRow(f, inTheme)),
+    return h("div", { class: "skupina karton " + (CLS[v] || "") }, h("h3", {}, h("b", { class: CLS[v] }, N(v)), h("span", {}, String(g.length))), i && !inTheme ? null : firmHead(), g.slice(0, n).map(f => firmRow(f, inTheme)),
       g.length > n ? h("button", { class: "btn line", onclick: e => e.target.replaceWith(...g.slice(n).map(f => firmRow(f, inTheme))) }, L`Zobrazit dalších ${g.length - n}`) : null);
   });
 }
@@ -358,7 +364,97 @@ const hero = (...k) => h("section", { class: "hero" }, h("div", { class: "wrap" 
 const sheet = (...k) => h("div", { class: "sheet" }, h("div", { class: "wrap" }, k));
 // Rozhovor: otázka a barevná odpověď.
 const ask = q => h("p", { class: "ty" }, q), answer = (z, why, ...more) => h("div", { class: "bub " + (CLS[z] || "") }, h("strong", { class: "v" }, N(z) + "."), h("p", {}, why), more);
-const show = (t, p, el) => h("div", { class: "dukaz" }, h("div", {}, h("h3", {}, t), h("p", {}, p)), el), sample = (...k) => h("div", { class: "vzorek" }, k);
+// Ilustrace: postavička je bublina z loga, má jen oči. Barva plochy znamená totéž co závěr.
+const BUBBLE = "M0 100V34A34 34 0 0 1 34 0H66A34 34 0 0 1 100 34V66A34 34 0 0 1 66 100Z";
+const pic = (...k) => s("svg", { viewBox: "0 0 300 210", "aria-hidden": "true" }, ...k);
+const line = (d, c = "#111311", w = 5, more = {}) => s("path", { d, fill: "none", stroke: c, "stroke-width": w, "stroke-linecap": "round", "stroke-linejoin": "round", ...more });
+const at = (x, y, k, ...kids) => s("g", { transform: `translate(${x} ${y}) scale(${k})` }, ...kids);
+// lx, ly: kam se dívá; lid: přivřená víčka; mouth: rovná pusa
+const face = (x, y, k, lx, ly, { body = "#111311", eye = "#fff", lid, mouth, cls = "" } = {}) => at(x, y, k, s("g", { class: "tvar " + cls }, s("path", { d: BUBBLE, fill: body }),
+  [33, 67].map(cx => [s("circle", { cx, cy: 44, r: 13, fill: eye }), s("circle", { class: "zornice", cx: cx + lx, cy: 44 + ly, r: 6, fill: body }), s("path", { class: "vicko", d: lid ? `M${cx - 14} 30h28v13h-28z` : `M${cx - 14} 30h28v28h-28z`, fill: body, ...(lid ? {} : { opacity: 0 }) })]).flat().reduce((g, e) => (g.append(e), g), s("g", {})), s("g", { class: "zavrene", opacity: 0 }, line("M22 44Q33 53 44 44M56 44Q67 53 78 44", eye, 5)), mouth ? line("M38 73H62", eye, 5) : ""));
+const ART = [
+  // dav křičí, že to roste, bublina zůstává v klidu
+  () => pic(...[[14, 22, .62, 0], [104, 4, .5, 1], [196, 14, .66, 2], [8, 112, .52, 3], [236, 108, .5, 4]].map(([x, y, k, i]) => at(x, y, k, s("g", { class: "krik k" + i }, s("path", { d: BUBBLE, fill: "#fff" }), line("M24 70L44 48L56 58L78 32M60 31H79V50", "#111311", 8)))), face(94, 82, 1.16, 0, 5, { lid: true, mouth: true })),
+  // z deseti mincí jich šest zůstane a čtyři spadnou
+  () => pic(...[0, 1, 2, 3, 4, 5].map(i => s("rect", { x: 34, y: 178 - i * 20, width: 92, height: 17, rx: 8.5, fill: "#fff" })), ...[[48, 48, -14], [112, 22, 24], [142, 78, 58], [136, 150, 98]].map(([x, y, a], i) => s("g", { transform: `rotate(${a} ${x + 46} ${y + 8})` }, s("rect", { class: "mince k" + i, x, y, width: 92, height: 17, rx: 8.5, fill: "#ff9dbb" }))), face(222, 124, .72, -5, 3, { body: "#cdf263", eye: "#fff" })),
+  // cena propadla hranicí, bublina na to ukáže
+  () => pic(line("M14 118H286", "#111311", 3, { "stroke-dasharray": "2 10" }), line("M14 62L52 38L88 70L122 46L164 104L190 92L226 158", "#111311", 7, { class: "cara", pathLength: 1 }), s("circle", { class: "bod", cx: 226, cy: 158, r: 11, fill: "#fff", stroke: "#111311", "stroke-width": 6 }), face(24, 128, .78, 6, 1), at(212, 34, .72, s("g", { class: "krik k1" }, s("path", { d: BUBBLE, fill: "#fff", transform: "matrix(-1 0 0 1 100 0)" }), line("M50 26V56", "#111311", 12), s("circle", { cx: 50, cy: 76, r: 7, fill: "#111311" })))),
+  // vysvědčení: dvakrát vyšlo, jednou ne
+  () => pic(s("rect", { x: 22, y: 12, width: 168, height: 186, rx: 22, fill: "#fff" }), ...[0, 1, 2].map(i => s("g", { transform: `translate(42 ${36 + i * 50})` }, s("rect", { width: 38, height: 38, rx: 12, fill: i === 1 ? "#ffc6d8" : "#cdf263" }), line(i === 1 ? "M13 13L25 25M25 13L13 25" : "M11 20L17 26L28 13", "#111311", 5, { class: "fajfka k" + i, pathLength: 1 }), s("rect", { x: 52, y: 9, width: [70, 54, 62][i], height: 8, rx: 4, fill: "#111311" }), s("rect", { x: 52, y: 24, width: [44, 60, 36][i], height: 6, rx: 3, fill: "#d7d9d2" }))), face(182, 92, 1.04, -6, -1)),
+];
+// Úvodní nadpis: mezi slova se vloží graf a postavička, aby bylo vidět, o čem to je.
+function intro(top, text, ...more) {
+  const words = L`Než koupíš, zeptej se.`.split(" "), mid = Math.ceil(words.length / 2);
+  const chart = h("span", { class: "cip krivka", "aria-hidden": "true" }, s("svg", { viewBox: "0 0 120 64" }, line("M10 44L32 30L50 40L74 16L88 28L110 12", "#111311", 7, { class: "cara", pathLength: 1 })));
+  const me = h("span", { class: "cip ja", "aria-hidden": "true" }, s("svg", { viewBox: "0 0 100 100" }, face(0, 0, 1, 4, 0, { cls: "kouka", body: "currentColor", eye: "#111311" })));
+  const title = h("h1", {}); words.forEach((w, i) => { title.append(h("span", { class: "slovo", style: `--i:${i}` }, w), i === mid - 1 ? chart : "", i < words.length - 1 ? " " : ""); }); title.lastChild.after("\u00a0", me);
+  return h("section", { class: "hero vitej" }, h("div", { class: "wrap" }, top, title, h("p", { class: "velke" }, text), more));
+}
+// Okno aplikace: vlevo otázky, vpravo odpověď. Samo se střídá, dokud na něj člověk nesáhne.
+function stage(items) {
+  const out = h("div", { class: "odp", "aria-live": "off" }), box = h("div", { class: "scena" }); let now = -1, timer;
+  const tabs = items.map((f, i) => h("button", { type: "button", onclick: () => { stop(); show(i); } }, h("strong", {}, f.nazev), h("span", {}, f.meta)));
+  const show = i => {
+    now = i; const f = items[i]; box.className = "scena " + CLS[f.z]; tabs.forEach((b, n) => b.setAttribute("aria-pressed", String(n === i)));
+    put(out, h("p", { class: "ty" }, L`Mám to koupit?`), h("div", { class: "bub velka " + CLS[f.z] }, h("strong", { class: "v" }, N(f.z) + "."), h("p", { class: "velke" }, f.proc),
+      f.body == null ? null : h("div", { class: "miera" }, h("i", {}, h("b", { style: `left:${f.body}%` })), h("div", {}, h("span", {}, L`ne`), h("strong", {}, L`${nf(f.body)} ze 100`), h("span", {}, L`ano`)))), f.ticker ? h("p", {}, h("a", { class: "btn", href: "#/firma/" + f.ticker }, L`Celý rozbor`)) : null);
+  };
+  const stop = () => { clearInterval(timer); box.classList.add("stoji"); out.setAttribute("aria-live", "polite"); };
+  box.append(h("div", { class: "okno-app" }, h("div", { class: "otazky", role: "group", "aria-label": L`Firmy` }, tabs), out)); show(0);
+  if (!calm) timer = setInterval(() => { if (!box.isConnected) return now && clearInterval(timer); if (!document.hidden && !box.matches(":hover,:focus-within")) show((now + 1) % items.length); }, 4200); else stop();
+  return box;
+}
+// Záložky: dlouhá stránka po částech. Vybraná zůstane i po překreslení stránky.
+const lastTab = {};
+function tabs(key, list) {
+  list = list.filter(t => t && t[1].flat(3).some(Boolean)); if (list.length < 2) return list.flatMap(t => t[1]);
+  const views = list.map(([, k], i) => h("div", { class: "panel", role: "tabpanel", id: `panel-${key}-${i}`, "aria-labelledby": `zal-${key}-${i}` }, k.flat(3).filter(Boolean)));
+  const show = (i, focus) => { lastTab[key] = i; views.forEach((v, n) => { v.hidden = n !== i; }); btns.forEach((b, n) => { b.setAttribute("aria-selected", String(n === i)); b.tabIndex = n === i ? 0 : -1; }); if (focus) btns[i].focus(); };
+  const btns = list.map(([t], i) => h("button", { type: "button", role: "tab", id: `zal-${key}-${i}`, "aria-controls": `panel-${key}-${i}`, onclick: () => show(i), onkeydown: e => { const k = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (k) { e.preventDefault(); show((i + k + list.length) % list.length, true); } } }, t));
+  show(Math.min(lastTab[key] || 0, list.length - 1)); return [h("div", { class: "zalozky" }, h("div", { class: "seg", role: "tablist" }, btns)), views];
+}
+const karton = (...k) => h("div", { class: "karton" }, k);
+// Kroky vlevo, obrázek k vybranému kroku vpravo.
+function story(list) {
+  const view = h("div", {}), rows = list.map(([t, p], i) => h("li", {}, h("button", { type: "button", onclick: () => show(i) }, t), h("div", { class: "vic" }, h("p", {}, p))));
+  const show = i => { rows.forEach((r, n) => { r.className = n === i ? "ted" : ""; r.firstChild.setAttribute("aria-expanded", String(n === i)); }); view.className = "pribeh-obr " + list[i][2]; put(view, list[i][3]()); };
+  show(0); return h("div", { class: "pribeh" }, h("ol", {}, rows), view);
+}
+const closeX = shut => h("button", { class: "krizek", type: "button", "aria-label": L`Zavřít`, onclick: shut }, s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, line("M6 6L18 18M18 6L6 18", "currentColor", 2.4)));
+// Čtyři karty „proč Naysay“, každá otevře okno s příkladem. live doplní dnešní čísla.
+function proof(live) {
+  const example = () => h("p", { class: "cap mute" }, L`Příklad`), ok = yes => h("b", { class: yes ? "go" : "no" }, yes ? L`Vyšlo` : L`Nevyšlo`);
+  const cards = [
+    ["no", L`Řekne i ne.`, L`I o firmě, kterou všichni chválí.`, L`Drahá nebo rozkolísaná firma neprojde, i když o ní všichni píšou.`, () => live?.no
+      ? [ask(L`${live.no.f.nazev} ${live.no.when}?`), answer(live.no.z.zaver, live.no.z.proc, h("a", { href: "#/firma/" + live.no.f.ticker }, L`Celý rozbor`))]
+      : [example(), h("ul", { class: "radky" }, [[L`Zdraví firmy`, L`silné`, 1], [L`Ocenění`, L`drahé`], [L`Stabilita ceny`, L`nízká`]].map(([a, b, yes]) => h("li", {}, h("span", {}, a), h("b", { class: yes ? "go" : "no" }, b)))), answer(NO, L`Cena je vysoká a hodně skáče.`)]],
+    ["tma", L`Ukáže ztrátu v penězích.`, L`Dřív než mluví o výdělku.`, L`Zkus posunout, kolik chceš vložit.`, () => {
+      const l = live?.loss || { name: L`Jedna firma`, own: .4, fund: .16 }, max = 100000 * STEP, sum = h("output", { class: "castka" }), out = h("div", { class: "ztraty" });
+      const range = h("input", { type: "range", min: max / 100, max, step: max / 100, value: max / 2, "aria-label": L`Kolik chceš vložit`, oninput: () => draw() });
+      const draw = () => { const v = +range.value; sum.textContent = kc(v); put(out, [[l.name, l.own, ""], [L`Světový fond`, l.fund, "fond"]].map(([t, k, c]) => h("div", { class: "pruh " + c }, h("span", {}, t), h("strong", {}, kc(-v * k)), h("b", { style: `width:${v * k / max / Math.max(l.own, l.fund) * 100}%` })))); };
+      draw(); return [h("div", { class: "vklad" }, h("span", {}, L`Vložíš`), sum, range), h("p", { class: "cap mute" }, L`Ve špatném roce přijdeš asi o`), out, h("p", { class: "cap mute" }, live?.loss ? L`Tak špatný je zhruba jeden rok z deseti. Může přijít i horší.` : L`Příklad: firma spadne o 40 %, fond o 16 %.`)];
+    }],
+    ["wait", L`Hlídá, co už máš.`, L`A připomene ti tvoji hranici.`, L`Napíšeš, proč kupuješ a kdy si to rozmyslíš. Když ta chvíle přijde, připomene ti to.`, () => [example(), ask(L`Kupuju, protože firma roste. Když spadne o 25 %, rozmyslím si to.`), h("p", { class: "cap mute pozdeji" }, L`O osm měsíců později`),
+      h("div", { class: "bub wait" }, h("strong", { class: "v" }, L`Je 27 % pod nákupem.`), h("p", {}, L`Tvoje hranice byla 25 %. Platí ještě tvůj důvod ke koupi?`)), live ? h("p", {}, h("a", { href: "#/moje" }, L`Přidat svoje akcie`)) : null]],
+    ["go", L`Počítá vlastní chyby.`, L`A nic nemaže.`, L`Každý závěr se uloží a už se nemění. Po měsíci, půl roce a roce ho porovnám se světovým trhem.`, () => [example(), h("ul", { class: "radky vysledky" }, [[GO, 18, 1], [NO, -12, 1], [GO, 2, 0]].map(([z, v, yes]) => h("li", {}, h("span", {}, h("strong", {}, N(z)), h("small", {}, L`firma ${pct(v / 100)}, trh ${pct(.09)}`)), ok(yes)))),
+      live?.score?.od ? h("p", {}, L`Zatím mám ${nf(live.score.zaveru)} uložených závěrů od ${den(live.score.od)}.`, " ", h("a", { href: "#/skore" }, L`Jak se mi daří`)) : null]],
+  ];
+  const open = i => {
+    const box = h("div", { class: "okno-in" }), d = h("dialog", { class: "okno", "aria-labelledby": "okno-nadpis" }, box), shut = () => d.close();
+    const draw = (n, focus) => {
+      const [c, t, , p, body] = cards[n], last = n === cards.length - 1, next = h("button", { class: "btn", type: "button", onclick: () => last ? shut() : draw(n + 1, true) }, last ? L`Zavřít` : L`Další`);
+      put(box, h("div", { class: "okno-obr " + c }, ART[n]()), h("div", { class: "okno-text" }, h("h2", { id: "okno-nadpis" }, t), h("p", { class: "mute" }, p), h("div", { class: "okno-telo" }, body()),
+        h("div", { class: "okno-dole" }, h("div", { class: "tecky" }, cards.map((k, j) => h("button", { type: "button", "aria-label": k[1], "aria-current": j === n ? "true" : null, onclick: () => draw(j, true) }))), next)),
+        closeX(shut));
+      if (focus) { box.scrollTop = 0; next.focus({ preventScroll: true }); }
+    };
+    draw(i); d.onclick = e => { if (e.target === d || e.target.closest("a")) shut(); };
+    d.onkeydown = e => { if (e.target.type !== "range" && /^Arrow(Left|Right)$/.test(e.key)) { const now = [...d.querySelectorAll(".tecky button")].findIndex(b => b.ariaCurrent === "true") + (e.key === "ArrowRight" ? 1 : -1); if (cards[now]) draw(now, true); } };
+    addEventListener("hashchange", shut, { once: true }); d.onclose = () => { removeEventListener("hashchange", shut); d.remove(); };
+    document.body.append(d); d.showModal(); d.querySelector(".okno-dole .btn").focus({ preventScroll: true });
+  };
+  return h("section", {}, head(L`Tip dostaneš všude. Tady dostaneš i brzdu.`, L`Klepni na kartu a ukážu ti to na příkladu.`), h("div", { class: "karty" }, cards.map(([c, t, p], i) => h("button", { class: "karta " + c, type: "button", "aria-haspopup": "dialog", onclick: () => open(i) }, h("span", { class: "plocha" }, ART[i]()), h("strong", {}, t), h("span", { class: "pod" }, p), h("i", { "aria-hidden": "true" }, s("svg", { viewBox: "0 0 24 24" }, line("M12 5V19M5 12H19", "currentColor", 2.6)))))));
+}
 const steps = list => h("ol", { class: "postup" }, list.map(([t, p, el]) => h("li", {}, h("h3", {}, t), h("p", {}, p), el)));
 const head = (t, p, side) => h("div", { class: "nad" }, h("div", {}, h("h2", {}, t), p ? h("p", { class: "mute velke" }, p) : null), side);
 const bars = (own, fund, name) => { const m = Math.max(own, fund, 1); return [[name, own, ""], [L`Světový fond`, fund, "fond"]].map(([t, v, c]) => h("div", { class: "pruh " + c }, h("span", {}, `${t}: ${kc(-v)}`), h("b", { style: `width:${v / m * 100}%` }))); };
@@ -371,38 +467,33 @@ const PLAN = CUR === "CZK" ? "plan" : "plan-" + CUR; // rozepsaný plán má ka�
 const pages = {
   // Úvod se kreslí hned a data se doplní, takže se dá psát dřív, než se cokoli stáhne.
   ""() {
-    const talk = h("div", { class: "rozhovor" }, ask(L`Která firma dnes obstála?`), h("div", { class: "bub nacita" }, h("p", {}, L`Procházím dnešní trh…`))), today = h("section", {}, h("h2", { class: "nacita" }, L`Procházím dnešní trh…`));
-    const no = h("div", { class: "vzorek" }), loss = h("div", { class: "vzorek" }), score = h("div", { class: "vzorek" });
-    for (const b of [no, loss, score]) b.append(h("p", { class: "mute nacita" }, L`Načítám dnešní příklad…`));
-    const fail = e => put(today, h("h2", {}, L`Data se nepodařilo stáhnout`), h("p", {}, e.message), h("p", {}, h("button", { class: "btn", onclick: route }, L`Zkusit znovu`)));
+    const talk = h("div", { class: "wrap" }, h("div", { class: "scena" }, h("div", { class: "okno-app ceka" }, h("p", { class: "velke nacita" }, L`Procházím dnešní trh…`)))), today = h("section", {}, h("h2", { class: "nacita" }, L`Procházím dnešní trh…`));
+    const live = {}; // dnešní čísla do oken, než dorazí, je v oknech příklad
+    const fail = e => { talk.remove(); put(today, h("h2", {}, L`Data se nepodařilo stáhnout`), h("p", {}, e.message), h("p", {}, h("button", { class: "btn", onclick: route }, L`Zkusit znovu`))); };
     api("firmy").then(async d => {
       status(d.meta);
       const list = h("div", {}), title = h("h2", {});
       const draw = () => {
         const yes = sorted(d.firmy, GO), nope = sorted(d.firmy, NO), k = yes.length;
         put(title, k ? L`Dnes ${k === 1 ? L`obstála jediná` : k < 5 ? L`obstály jen ${k}` : L`obstálo ${k}`} z ${d.firmy.length} firem.` : L`Dnes neobstála ani jedna z ${d.firmy.length} firem.`);
-        put(list, k ? firmHead() : null, yes.slice(0, 6).map(f => firmRow(f)), h("p", { style: "margin-top:1.75rem" }, go("#/firmy", L`Všechny firmy`, true)));
+        put(list, k ? karton(firmHead(), yes.slice(0, 6).map(f => firmRow(f))) : null, h("p", { style: "margin-top:1.75rem" }, go("#/firmy", L`Všechny firmy`, true)));
         const known = ["TSLA", "PLTR", "NVDA", "INTC"].map(t => nope.find(f => f.ticker === t)).find(Boolean) || nope[0], when = low(SHORT[d.horizonty.indexOf(horizon)]);
-        put(talk, [known, yes[0]].filter(Boolean).map(f => [ask(L`${f.nazev} ${when}?`), answer(f.zavery[horizon].zaver, f.zavery[horizon].proc, h("a", { href: "#/firma/" + f.ticker }, L`Celý rozbor`))]));
+        const mid = sorted(d.firmy, WAIT)[0];
+        put(talk, stage([known, mid, yes[0], yes[1]].filter(Boolean).map(f => ({ nazev: f.nazev, ticker: f.ticker, z: f.zavery[horizon].zaver, body: f.zavery[horizon].body, proc: f.zavery[horizon].proc, meta: SHORT[d.horizonty.indexOf(horizon)] }))));
         const other = nope.find(f => f !== known && ["TSLA", "PLTR", "NVDA", "INTC", "AVGO"].includes(f.ticker)) || known;
-        if (known) put(no, h("span", { class: "cap" }, other.nazev + ", " + low(SHORT[d.horizonty.indexOf(horizon)])), h("strong", { class: "v" }, N(NO) + "."), h("p", {}, other.zavery[horizon].proc), h("p", {}, h("a", { href: "#/firma/" + other.ticker }, L`Celý rozbor`)));
+        if (known) live.no = { f: other, when, z: other.zavery[horizon] };
       };
       const pick = horizons(d.horizonty, draw); draw();
       put(today, banners(d.meta), h("div", { class: "nad" }, title, pick), list);
       const f = sorted(d.firmy, GO)[0] || d.firmy[0], n = await post("nakup", { ticker: f.ticker, castka: 10000 * STEP });
-      if (n.ztrata_spatny_rok != null) put(loss, h("span", { class: "cap" }, L`Vložíš ${kc(10000 * STEP)} a přijde špatný rok`), bars(-n.ztrata_spatny_rok, -n.ztrata_fond, f.nazev));
+      if (n.ztrata_spatny_rok != null) live.loss = { name: f.nazev, own: -n.ztrata_spatny_rok / (10000 * STEP), fund: -n.ztrata_fond / (10000 * STEP) };
       const k = await api("skore");
-      const first = k.od && new Date(new Date(k.od + "T12:00").getTime() + 31 * 864e5);
-      put(score, h("strong", { class: "v" }, k.od ? L`${nf(k.zaveru)} uložených závěrů` : L`Zatím nic uloženého`), h("p", {}, k.od ? L`Zapisuju je od ${den(k.od)}. ${first > new Date() ? L`První vyhodnocení bude kolem ${first.toLocaleDateString(LOCALE)}.` : ""}` : ""), h("p", {}, h("a", { href: "#/skore" }, L`Jak se mi daří`)));
+      live.score = k;
     }).catch(fail);
-    return [h("section", { class: "hero uvod" }, h("div", { class: "wrap" }, h("div", {}, h("h1", {}, L`Než koupíš, zeptej se.`), h("p", { class: "velke" }, L`Naysay ti dá druhý názor. Vysvětlí proč, spočítá, co můžeš ztratit, a klidně řekne ne.`),
-        finder(L`Na jakou firmu myslíš?`), h("p", { class: "zkus" }, L`Třeba`, about.priklady.map(([t, n]) => h("a", { href: "#/firma/" + t }, n)))), talk)),
-      sheet(today, h("section", {}, h("div", { class: "nad" }, h("h2", {}, L`Tip dostaneš všude. Tady dostaneš i brzdu.`)), h("div", { class: "dukazy" },
-        show(L`Řekne i ne.`, L`Drahá nebo rozkolísaná firma neprojde, i když o ní všichni píšou.`, no),
-        show(L`Ukáže ztrátu v penězích.`, L`Dřív než výdělek uvidíš, kolik by tě stál špatný rok. A kolik by stál obyčejný fond.`, loss),
-        show(L`Hlídá, co už máš.`, L`Napíšeš, proč kupuješ a kdy si to rozmyslíš. Když ta chvíle přijde, připomene ti to.`, h("div", { class: "vzorek" }, h("span", { class: "cap" }, L`Příklad`), h("strong", { class: "v" }, L`Je 27 % pod nákupem.`), h("p", {}, L`Tvoje hranice byla 25 %. Platí ještě tvůj důvod ke koupi?`), h("p", {}, h("a", { href: "#/moje" }, L`Přidat svoje akcie`)))),
-        show(L`Počítá vlastní chyby.`, L`Každý závěr se uloží a už se nemění. Časem uvidíš, jestli má cenu mě poslouchat.`, score)))),
-      h("section", { class: "zaver" }, h("div", { class: "wrap" }, h("h2", {}, L`Nejdřív plán, potom akcie.`), h("p", { class: "velke" }, L`Zjisti, jakou máš šanci dojít ke svému cíli s obyčejným světovým fondem. Teprve pak má smysl přidávat jednotlivé firmy.`), go("#/plan", L`Spočítat můj plán`)))];
+    return [intro(null, L`Naysay ti dá druhý názor. Vysvětlí proč, spočítá, co můžeš ztratit, a klidně řekne ne.`,
+        finder(L`Na jakou firmu myslíš?`), h("p", { class: "zkus" }, L`Třeba`, about.priklady.map(([t, n]) => h("a", { href: "#/firma/" + t }, n)))), talk,
+      sheet(today, proof(live)),
+      h("section", { class: "wrap" }, h("div", { class: "konec" }, h("div", {}, h("h2", {}, L`Nejdřív plán, potom akcie.`), h("p", { class: "velke" }, L`Zjisti, jakou máš šanci dojít ke svému cíli s obyčejným světovým fondem. Teprve pak má smysl přidávat jednotlivé firmy.`), go("#/plan", L`Spočítat můj plán`)), pic(face(96, 34, 1.5, 0, 0, { cls: "kouka" }))))];
   },
   async firmy() {
     const d = await api("firmy"); status(d.meta);
@@ -415,8 +506,8 @@ const pages = {
     const wiki = d.meta.zajem.zdroj === "wikipedie", up = d.temata.filter(t => t.faze === "rozjizdi"), max = Math.max(.1, ...d.temata.map(t => Math.abs(t.cena || 0)));
     const by = [...d.temata].sort((a, b) => (b.cena ?? -9) - (a.cena ?? -9)), best = by[0], worst = by.at(-1);
     return [hero(h("h1", {}, up.length ? L`${up[0].nazev} se rozjíždí` : best.cena > .05 ? L`Táhne ${low(best.nazev)}` : L`Nic dnes netáhne`), h("p", { class: "velke mute", style: "margin-top:1.25rem" }, worst.cena < -.1 ? L`Nejhůř je na tom ${worst.nazev.toLowerCase()}: za tři měsíce ${pct(worst.cena)} proti světovému trhu.` : L`Velké propady teď žádné téma nemá.`)),
-      sheet(banners(d.meta), h("section", {}, head(L`Deset témat proti světovému trhu`, L`Jak si za tři měsíce vedla typická firma z každého tématu.`), by.map(t => h("a", { class: "tema", href: "#/tema/" + t.id }, h("strong", {}, t.nazev), h("span", { class: "faze" }, t.faze_nazev),
-        h("span", { class: "osa", "aria-hidden": "true" }, t.cena == null ? null : h("b", { class: t.cena < 0 ? "dolu" : "", style: `${t.cena < 0 ? "right" : "left"}:50%;width:${Math.abs(t.cena) / max * 50}%` })), h("span", { class: "n" }, pct(t.cena)))),
+      sheet(banners(d.meta), h("section", {}, head(L`Deset témat proti světovému trhu`, L`Jak si za tři měsíce vedla typická firma z každého tématu.`), karton(by.map(t => h("a", { class: "tema", href: "#/tema/" + t.id }, h("strong", {}, t.nazev), h("span", { class: "faze" }, t.faze_nazev),
+        h("span", { class: "osa", "aria-hidden": "true" }, t.cena == null ? null : h("b", { class: t.cena < 0 ? "dolu" : "", style: `${t.cena < 0 ? "right" : "left"}:50%;width:${Math.abs(t.cena) / max * 50}%` })), h("span", { class: "n" }, pct(t.cena))))),
         h("p", { class: "mute small", style: "margin-top:1.5rem" }, h("strong", {}, L`Horké`), L` znamená, že roste zájem i cena. `, h("strong", {}, L`Rozjíždí se`), L` je zájem bez zdražení. `, wiki ? L`Zájem měřím návštěvností Wikipedie.` : L`Wikipedie teď neposlala data, zájem proto odhaduju z objemu obchodů. Ten roste i při výprodejích.`, L` Módní témata dlouhodobě spíš zklamala, proto ovlivňují jen závěr na měsíc.`)),
         research("objevy", "", null, d.objevy, L`Co může přijít dál`, L`AI prohledá web a navrhne témata, která tu ještě nejsou. Každé doloží zdroji.`))];
   },
@@ -430,7 +521,7 @@ const pages = {
   },
   async firma(ticker, tema) {
     const d = await api(`firma/${encodeURIComponent(ticker)}${tema ? "?tema=" + encodeURIComponent(tema) : ""}`); status(d.meta); fixHorizon(d.horizonty);
-    const c = d.cisla, m = d.metriky, unit = d.mena ? " " + d.mena : "", verdict = h("p", { class: "verdikt" }), proc = h("p", { class: "velke" }), rows = h("div", {}), range = h("div", {}), hint = h("p", { class: "mute" }), knob = h("b", {}), score = h("strong", {}), bubble = h("div", { class: "bub velka" }, verdict, proc, hint, h("div", { class: "miera", role: "img", "aria-label": L`Hodnocení firmy ` + d.nazev }, h("i", {}, knob), h("div", {}, h("span", {}, L`ne`), score, h("span", {}, L`ano`))));
+    const c = d.cisla, m = d.metriky, unit = d.mena ? " " + d.mena : "", verdict = h("p", { class: "verdikt" }), proc = h("p", { class: "velke" }), rows = h("div", { class: "karton" }), range = h("div", {}), hint = h("p", { class: "mute" }), knob = h("b", {}), score = h("strong", {}), bubble = h("div", { class: "bub velka" }, verdict, proc, hint, h("div", { class: "miera", role: "img", "aria-label": L`Hodnocení firmy ` + d.nazev }, h("i", {}, knob), h("div", {}, h("span", {}, L`ne`), score, h("span", {}, L`ano`))));
     // [věta, id vysvětlení, přesná hodnota do bubliny]
     const say = (...a) => { a = a.filter(Boolean); return a.length ? a.flatMap(([t, k, v], i) => [i ? ", " : "", tip(i ? t : t[0].toUpperCase() + t.slice(1), v ? h("strong", {}, v + " ") : null, INFO[k])]) : L`Údaje chybí.`; };
     const gp = m.hruby_zisk_aktiva, mult = (y, plus, minus, k) => y != null && [y > 0 ? L`stojí ${nf(1 / y, 1)}násobek ${plus}` : minus, k];
@@ -450,16 +541,17 @@ const pages = {
       bubble.className = "bub velka " + (CLS[z.zaver] || ""); document.body.dataset.zaver = CLS[z.zaver] || ""; knob.hidden = z.body == null; knob.style.left = `${z.body ?? 0}%`; put(score, z.body == null ? L`Nevím` : L`${nf(z.body)} ze 100`);
     }
     const pick = horizons(d.horizonty, draw); draw();
+    const buy = () => { const b = h("dialog", { class: "siroke", "aria-labelledby": "nakup-nadpis" }, closeX(() => b.close()), beforeBuy(d)), out = () => b.close(); b.onclick = e => { if (e.target === b) out(); }; addEventListener("hashchange", out, { once: true }); b.onclose = () => { removeEventListener("hashchange", out); b.remove(); }; document.body.append(b); b.showModal(); b.querySelector("input").focus(); };
     const side = (t, l) => h("div", {}, h("h3", {}, t), l.length ? h("ul", {}, l.map(x => h("li", {}, x))) : h("p", { class: "mute" }, L`V číslech nic výrazného. Podívej se do zpráv.`));
     const tests = Object.entries(m.testy).length ? h("details", { class: "testy" }, h("summary", {}, L`Kontroly hospodaření`), h("ul", {}, Object.entries(m.testy).map(([t, v]) => h("li", {}, h("strong", {}, v == null ? L`Neznámé` : v ? L`Ano` : L`Ne`), " ", t))), h("p", { class: "mute small" }, m.rok ? L`Podle účetního roku končícího ${den(m.rok)}.` : "")) : null;
     const follow = h("button", { class: "btn line", onclick: async () => { follow.disabled = true; try { await withAccount(() => post("moje", { ticker: d.ticker, horizont: horizon, tema: d.tema })); follow.textContent = L`Sleduješ`; } catch (e) { follow.disabled = false; if (e.status !== 401) follow.textContent = e.message; } } }, L`Jen sledovat`);
     return [h("section", { class: "hero firmahl" }, h("div", { class: "wrap" }, h("p", { class: "zpet" }, d.tema ? h("a", { href: "#/tema/" + d.tema }, "← " + d.tema_nazev) : h("a", { href: "#/firmy" }, L`← Firmy`)), h("div", { class: "dvoj" },
         h("div", {}, h("h1", {}, d.nazev), h("p", { class: "mute", style: "margin:0.5rem 0 1.875rem" }, [d.ticker, `${nf(d.cena, 2)}${unit}`, c.marketCap && L`hodnota firmy ${big(c.marketCap)}${unit}`].filter(Boolean).join(" · ")), pick,
-          h("div", { class: "row" }, h("button", { class: "btn", onclick: () => byId("nakup").scrollIntoView() }, L`Než koupíš`), follow)), bubble))),
-      sheet(banners(d.meta), h("section", {}, head(L`Proč to říkám`), rows, tests, h("p", { class: "small", style: "margin-top:1.125rem" }, h("a", { href: "#/metoda" }, L`Jak to počítám`))),
-        h("section", {}, h("div", { class: "cols" }, side(L`Mluví pro`, d.pro), side(L`Mluví proti`, d.proti))), beforeBuy(d),
-        h("section", {}, head(L`Kam se cena může dostat`, L`V osmi případech z deseti by měla skončit uvnitř vějíře. Kterým směrem, to neví nikdo.`), range, h("p", { class: "mute small" }, tip(L`Jak přesné to je?`, INFO.rozpeti))),
-        research("firma", d.ticker, d.tema, d.reserse, L`Co se ve firmě opravdu děje`, L`AI projde web: výsledky, zakázky, spory a hlavně důvody proti. Každé tvrzení doloží.`), newsView(d))];
+          h("div", { class: "row" }, h("button", { class: "btn", "aria-haspopup": "dialog", onclick: () => buy() }, L`Než koupíš`), follow)), bubble))),
+      sheet(banners(d.meta), tabs("firma", [
+        [L`Rozbor`, [h("section", {}, head(L`Proč to říkám`), rows, tests, h("p", { class: "small", style: "margin-top:1.125rem" }, h("a", { href: "#/metoda" }, L`Jak to počítám`))), h("section", {}, h("div", { class: "zapas" }, side(L`Mluví pro`, d.pro), side(L`Mluví proti`, d.proti)))]],
+        [L`Vývoj ceny`, [h("section", {}, head(L`Kam se cena může dostat`, L`V osmi případech z deseti by měla skončit uvnitř vějíře. Kterým směrem, to neví nikdo.`), karton(range), h("p", { class: "mute small", style: "margin-top:1rem" }, tip(L`Jak přesné to je?`, INFO.rozpeti)))]],
+        [L`Zprávy`, [newsView(d), research("firma", d.ticker, d.tema, d.reserse, L`Co se ve firmě opravdu děje`, L`AI projde web: výsledky, zakázky, spory a hlavně důvody proti. Každé tvrzení doloží.`)]]]))];
   },
   async moje() {
     if (!account.jmeno) return [hero(h("h1", {}, L`Hlídám, co máš`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.875rem" }, L`Zapiš si koupené akcie. Uvidíš, jestli porážíš obyčejný světový fond, a ozvu se, když nastane chvíle rozmyslet si to.`),
@@ -472,21 +564,19 @@ const pages = {
     const many = (l, one, side) => l.length === 1 ? one(l[0]) : h("div", { class: "mam" }, h("div", {}, h("a", { href: "#/firma/" + l[0].ticker }, h("strong", {}, l[0].nazev)), h("span", { class: "cap" }, L`${count(l.length)} od ${den(l.map(z => z.datum).sort()[0])}`)), gains(l), h("details", { class: "nakupy" }, h("summary", {}, L`Jednotlivé nákupy`), l.sort((a, b) => a.datum < b.datum ? -1 : 1).map(z => { const e = one(z), first = e.firstChild; first.replaceChildren(h("strong", {}, den(z.datum) + (z.prodano ? L` až ${den(z.prodano)}` : ""))); return e; })));
     const funds = h("input", { type: "number", min: 0, step: "any", value: t.fondy || "", placeholder: "0", onchange: async () => { await post("nastaveni", { fondy: Math.max(0, +funds.value || 0) }); route(); } });
     const lead = t.zisk == null ? null : t.rozdil_kc >= 0 ? L`To je o ${kc(t.rozdil_kc)} víc, než kdyby stejné peníze šly ve stejné dny do světového fondu.` : L`Světový fond by za stejné peníze a stejnou dobu vydělal o ${kc(-t.rozdil_kc)} víc.`;
-    return [hero(h("p", { class: "mute velke" }, own.length ? L`Tvoje akcie teď mají hodnotu` : L`Tvoje akcie`), h("h1", {}, own.length ? kc(t.akcie) : L`Zatím nic nemáš`), lead ? h("p", { class: "velke", style: "margin-top:1.25rem" }, L`Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, L`Najdi firmu a dole na její stránce zvol „Koupeno, hlídej mi to“.`), own.length ? null : [finder(L`Kterou akcii máš?`), h("p", { class: "zkus" }, L`Máš je v XTB nebo na Trading 212?`, h("a", { href: "#/import" }, L`Načti je najednou`))],
+    return [hero(h("p", { class: "mute velke" }, own.length ? L`Tvoje akcie teď mají hodnotu` : L`Tvoje akcie`), h("h1", {}, own.length ? kc(t.akcie) : L`Zatím nic nemáš`), lead ? h("p", { class: "velke", style: "margin-top:1.25rem" }, L`Od nákupu ${pct(t.zisk)}. ${lead}`) : h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, L`Najdi firmu, otevři „Než koupíš“ a zvol „Koupeno, hlídej mi to“.`), own.length ? null : [finder(L`Kterou akcii máš?`), h("p", { class: "zkus" }, L`Máš je v XTB nebo na Trading 212?`, h("a", { href: "#/import" }, L`Načti je najednou`))],
         own.length ? h("div", { class: "trojice" }, h("div", {}, h("strong", {}, t.spatny_rok == null ? L`Neznámé` : kc(t.spatny_rok * t.celkem)), h("span", { class: "cap" }, L`ztráta ve špatném roce, zhruba jednom z deseti`)), h("div", {}, h("strong", {}, t.firem === 1 ? L`1 firma` : t.firem < 5 ? L`${t.firem} firmy` : L`${t.firem} firem`), h("span", { class: "cap" }, t.tema ? L`${pct(t.tema_podil, false)} v jednom tématu: ${t.tema}` : L`bez velké sázky na jedno téma`)), h("div", {}, h("strong", {}, pct(t.fondy / t.celkem || 0, false)), h("span", { class: "cap" }, L`tvých peněz je v širokých fondech`))) : null),
-      sheet(alerts.length ? h("section", {}, head(L`Projdi si`), h("ul", { class: "pozor" }, [...alerts.reduce((m, [z, u]) => m.set(z.ticker, [...(m.get(z.ticker) || []), [z, u]]), new Map()).values()].map(l => h("li", {}, h("a", { href: "#/firma/" + l[0][0].ticker }, l[0][0].nazev), h("div", {}, l.map(([, u]) => h("p", {}, u.text))))))) : own.length ? h("section", {}, head(L`Nic nehoří`, L`Žádná z tvých podmínek se nenaplnila. Nedělat nic bývá správně.`)) : null,
-        own.length ? h("section", {}, head(L`Co máš`, null, go("#/import", L`Načíst od brokera`, true)), byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? L`neznámé` : kc(z.hodnota), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`od nákupu`), cell(pct(z.trh), L`světový fond`), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
-          h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(L`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, L`Prodáno dnes`), del(z), z.bez_dane_od ? h("span", { class: "mute" }, L`Bez daně od ${den(z.bez_dane_od)}`) : null))))) : null,
-        own.length || watch.length ? changesView() : null,
-        own.length ? spreadView() : null,
-        own.length ? dividendView() : null,
-        watch.length ? h("section", {}, head(L`Co sleduješ`), watch.map(z => h("div", { class: "mam" }, name(z), cell(N(z.zaver_ted) || L`neznámé`, L`dnešní závěr`), cell(pct(z.zisk), L`od uložení`), cell(pct(z.trh), L`světový fond`), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, L`Než koupíš`), del(z))))) : null,
-        sold.length ? h("section", {}, head(L`Prodané`), byFirm(sold).map(l => many(l, z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, L`${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`výsledek`), cell(pct(z.trh), L`světový fond`), h("div", { class: "akce" }, del(z)))))) : null,
+      sheet(tabs("moje", [[L`Přehled`, [alerts.length ? h("section", {}, head(L`Projdi si`), h("ul", { class: "pozor karton wait" }, [...alerts.reduce((m, [z, u]) => m.set(z.ticker, [...(m.get(z.ticker) || []), [z, u]]), new Map()).values()].map(l => h("li", {}, h("a", { href: "#/firma/" + l[0][0].ticker }, l[0][0].nazev), h("div", {}, l.map(([, u]) => h("p", {}, u.text))))))) : own.length ? h("section", {}, head(L`Nic nehoří`, L`Žádná z tvých podmínek se nenaplnila. Nedělat nic bývá správně.`)) : null,
+        own.length ? h("section", {}, head(L`Co máš`, null, go("#/import", L`Načíst od brokera`, true)), karton(byFirm(own).map(l => many(l, z => h("div", { class: "mam" }, name(z), cell(z.hodnota == null ? L`neznámé` : kc(z.hodnota), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`od nákupu`), cell(pct(z.trh), L`světový fond`), z.duvod ? h("p", { class: "duvod" }, `„${z.duvod}“`) : null,
+          h("div", { class: "akce" }, h("button", { class: "odkaz", onclick: () => confirm(L`Označit ${z.nazev} jako prodané dnes?`) && change(z, { typ: "prodano" })() }, L`Prodáno dnes`), del(z), z.bez_dane_od ? h("span", { class: "mute" }, L`Bez daně od ${den(z.bez_dane_od)}`) : null)))))) : null,
+        watch.length ? h("section", {}, head(L`Co sleduješ`), karton(watch.map(z => h("div", { class: "mam" }, name(z), cell(N(z.zaver_ted) || L`neznámé`, L`dnešní závěr`), cell(pct(z.zisk), L`od uložení`), cell(pct(z.trh), L`světový fond`), h("div", { class: "akce" }, h("a", { href: "#/firma/" + z.ticker }, L`Než koupíš`), del(z)))))) : null,
+        sold.length ? h("section", {}, head(L`Prodané`), karton(byFirm(sold).map(l => many(l, z => h("div", { class: "mam" }, h("div", {}, h("strong", {}, z.nazev), h("span", { class: "cap" }, L`${den(z.datum)} až ${den(z.prodano)}`)), cell(kc(z.hodnota || 0), L`vloženo ${kc(z.castka)}`), cell(pct(z.zisk), L`výsledek`), cell(pct(z.trh), L`světový fond`), h("div", { class: "akce" }, del(z))))))) : null,
         !own.length && !watch.length ? h("section", {}, head(L`Jak začít`), steps([
           [L`Načti nákupy od brokera`, L`Nahraješ výpis z XTB nebo Trading 212 a před uložením si ho zkontroluješ.`, go("#/import", L`Načíst od brokera`)],
           [L`Podívej se, kdo dnes obstál`, L`Firmy z deseti témat seřazené podle čísel. U každé uvidíš i to, co mluví proti.`, go("#/firmy", L`Všechny firmy`, true)],
           [L`Spočítej si plán`, L`Kolik odkládat, abys došel k cíli, a jakou máš šanci.`, go("#/plan", L`Spočítat můj plán`, true)]])) : null,
-        h("section", { style: "max-width:29rem" }, field(L`Kolik máš v širokých fondech (${CUR})`, L`Podle toho počítám, jak velká sázka je jedna firma.`, funds)))];
+        h("section", { style: "max-width:29rem" }, field(L`Kolik máš v širokých fondech (${CUR})`, L`Podle toho počítám, jak velká sázka je jedna firma.`, funds))]],
+        [L`Co je nového`, [own.length || watch.length ? changesView() : null]], [L`Rozložení`, [own.length ? spreadView() : null]], [L`Dividendy`, [own.length ? dividendView() : null]]]))];
   },
   async import() {
     if (!account.jmeno) return [hero(h("h1", {}, L`Načti, co už máš`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.875rem" }, L`Nákupy z XTB a Trading 212 si přečtu sám. Uvidíš je jen ty, proto potřebuješ účet.`),
@@ -566,7 +656,7 @@ const pages = {
     };
     calc();
     return [hero(h1, sub, grid), sheet(h("div", { class: "plan" }, h("form", { onsubmit: e => e.preventDefault() }, pole("ted", L`Mám teď`, 0, 1000000 * STEP, 10000 * STEP, CUR), pole("mesicne", L`Měsíčně přidám`, 0, 50000 * STEP, 500 * STEP, CUR), pole("roky", L`Jak dlouho`, 1, 40, 1, L`v letech`), pole("cil", L`Můj cíl`, 10000 * STEP, 10000000 * STEP, 10000 * STEP, L`${CUR} v dnešní hodnotě`), pole("poplatek", L`Poplatek fondu`, 0, 3, 0.1, L`% ročně`)), out),
-      h("section", {}, head(L`Co s tou šancí pohne nejvíc`), h("div", { class: "cols" }, h("div", {}, h("h3", {}, L`Pomáhá`), h("ul", {}, [L`Začít dřív a přidávat pravidelně.`, L`Levný široký fond jako základ, jednotlivé firmy jen malou částí.`, L`Rezerva stranou, ať není nutné prodávat v propadu.`].map(x => h("li", {}, x)))),
+      h("section", {}, head(L`Co s tou šancí pohne nejvíc`), h("div", { class: "zapas" }, h("div", {}, h("h3", {}, L`Pomáhá`), h("ul", {}, [L`Začít dřív a přidávat pravidelně.`, L`Levný široký fond jako základ, jednotlivé firmy jen malou částí.`, L`Rezerva stranou, ať není nutné prodávat v propadu.`].map(x => h("li", {}, x)))),
         h("div", {}, h("h3", {}, L`Škodí`), h("ul", {}, h("li", {}, tip(L`Časté obchodování`, L`V datech 66 465 amerických domácností z let 1991–96 vydělali nejaktivnější obchodníci 11,4 % ročně, trh 17,9 %. Tehdy byly vyšší poplatky než dnes. `, src(L`Zdroj`, "https://faculty.haas.berkeley.edu/odean/Papers%20current%20versions/Individual_Investor_Performance_Final.pdf")), "."), h("li", {}, tip(L`Sázka na jednu akcii`, L`Z 64 000 akcií celého světa za roky 1990–2020 víc než polovina nepřekonala ani krátkodobé státní dluhopisy. `, src(L`Zdroj`, "https://econpapers.repec.org/RePEc:taf:ufajxx:v:79:y:2023:i:3:p:33-63")), "."), h("li", {}, L`Vysoké poplatky. Vyzkoušej si je vlevo na posuvníku.`))))))];
   },
   async skore() {
@@ -591,7 +681,8 @@ const pages = {
   },
   async pozvanka(code) {
     if (account.jmeno) return [hero(h("h1", {}, L`Účet už máš`), h("p", { style: "margin-top:1.625rem" }, go("#/moje", L`Na moje akcie`)))];
-    return codePage(L`Vítej v Naysay`, L`Založ si účet. Stačí jméno a heslo, e-mail nepotřebuju.`, code, L`Kód pozvánky`, L`Založit účet`, async c => { if (await askLogin(true, c)) goMine(); });
+    if (!account.server) return codePage(L`Vítej v Naysay`, L`Založ si účet. Stačí jméno a heslo, e-mail nepotřebuju.`, code, L`Kód pozvánky`, L`Založit účet`, async c => { if (await askLogin(true, c)) goMine(); });
+    history.replaceState(null, "", "#/"); setTimeout(() => useInvite(code), 50); return closed(); // kód z adresy hned zmizí
   },
   async obnova(code) {
     const [pw, f] = secret(L`Nové heslo`, L`Aspoň 8 znaků. Na ostatních zařízeních tě to odhlásí.`, "new-password"), run = async c => { await post("obnova", { kod: c, heslo: pw.value }); await loadAccount(); goMine(); }; run.fields = [f];
@@ -704,11 +795,19 @@ function beforeBuy(d) {
     e.preventDefault(); btn.disabled = true; msg.textContent = "";
     try { await withAccount(() => post("moje", { ticker: d.ticker, horizont: horizon, tema: d.tema, typ: "mam", castka: +amount.value, datum: when.value || null, duvod: why.value, hranice: limit.value ? +limit.value : null })); location.hash = "#/moje"; }
     catch (x) { if (x.status !== 401) msg.textContent = x.message; } btn.disabled = false;
-  } }, h("div", {}, h("h2", {}, L`Než koupíš`), h("p", { class: "mute" }, L`Vyplň to dřív, než pošleš peníze. Za půl roku si na důvod nevzpomeneš.`)),
+  } }, h("div", {}, h("h2", { id: "nakup-nadpis" }, L`Než koupíš`), h("p", { class: "mute" }, L`Vyplň to dřív, než pošleš peníze. Za půl roku si na důvod nevzpomeneš.`)),
     field(L`Kolik chceš vložit (${CUR})`, null, amount), field(L`Proč zrovna tahle firma`, null, why), field(L`Kdy si to znovu rozmyslím`, L`Když cena klesne o tolik procent. Není to pokyn k prodeji.`, limit), field(L`Den nákupu`, null, when), msg, h("div", {}, btn)), out);
 }
 
 let turn = 0, first = true;
+// Části pod okrajem obrazovky vyjedou, až k nim člověk dojde. Bez animací jsou vidět rovnou.
+const seen = calm || !window.IntersectionObserver ? null : new IntersectionObserver(list => list.forEach(e => { if (e.isIntersecting) { e.target.classList.add("je"); seen.unobserve(e.target); } }), { rootMargin: "0px 0px -8% 0px" });
+function reveal() {
+  if (!seen) return; seen.disconnect();
+  root.querySelectorAll(".scena,.sheet section,.karta,.konec").forEach(e => { if (e.getBoundingClientRect().top > innerHeight) { e.classList.add("zjev"); seen.observe(e); } });
+}
+if (!calm && matchMedia("(hover:hover)").matches) { let wait; addEventListener("pointermove", e => { if (wait) return; wait = requestAnimationFrame(() => { wait = 0;
+  document.querySelectorAll(".kouka").forEach(g => { const b = g.getBoundingClientRect(), x = e.clientX - b.x - b.width / 2, y = e.clientY - b.y - b.height / 2, k = 6 / Math.max(Math.hypot(x, y), 60); g.querySelectorAll(".zornice").forEach(c => { c.style.transform = `translate(${x * k}px,${y * k}px)`; }); }); }); }, { passive: true }); }
 async function route() {
   const me = ++turn; let name = "", args = [];
   try { [name = "", ...args] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent); } catch { name = "?"; }
@@ -721,7 +820,8 @@ async function route() {
   catch (e) { if (e.status === 401 && account.server) { await loadAccount(); if (!account.jmeno) { clearTimeout(slow); if (me === turn) route(); return; } } view = [hero(h("h1", {}, L`Tohle se nepovedlo`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, e.message), h("div", { class: "row" }, h("button", { class: "btn", onclick: route }, L`Zkusit znovu`), go("#/", L`Na začátek`, true)))]; }
   clearTimeout(slow); if (me !== turn) return;
   if (name !== "firma") delete document.body.dataset.zaver;
-  root.replaceChildren(...view.flat(3).filter(Boolean)); scrollTo({ top: 0, behavior: "instant" });
+  root.replaceChildren(...view.flat(3).filter(Boolean)); scrollTo({ top: 0, behavior: "instant" }); reveal();
+  if (!calm && root.animate) root.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.3,1)" });
   const h1 = root.querySelector("h1"); document.title = name ? h1.textContent + " | Naysay" : L`Naysay: druhý názor, než koupíš akcii`;
   if (!first) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); } first = false;
 }
