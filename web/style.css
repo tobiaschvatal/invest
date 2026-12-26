@@ -3,7 +3,7 @@
 /* Bílá plocha, černé písmo. Barvu má jen odpověď: limetková ano, modrá počkat, růžová spíš ne. Rozměry jsou v rem, na velkém monitoru rostou všechny naráz. */
 /* Svislý rytmus: --mezi mezi částmi, --kraj na okrajích listu. */
 :root{--mezi:5.5rem;--kraj:3.5rem;color-scheme:light;--bg:#fff;--soft:#f5f5f2;--line:#e3e4df;--ink:#111311;--mute:#5b5f59;--bad:#c2183f;--ano:#cdf263;--cekat:#cfdcff;--ne:#ffc6d8;--ano2:#5f9410;--cekat2:#5b7fe6;--ne2:#dd4a7c;--s1:#dd4a7c;--s2:#111311}
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 html{font-size:clamp(100%,calc(11.5px + .3125vw),21px);scroll-behavior:smooth;scroll-padding-top:5.625rem;background:var(--bg)}
 body{margin:0;background:var(--bg);color:var(--ink);font:1.0625rem/1.5 Schibsted,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .wrap{max-width:81rem;margin:0 auto;padding:0 2.5rem}
