@@ -219,9 +219,12 @@ def save_research(user: str, key: str, value: dict) -> None:
 
 
 if __name__ == "__main__":
-    # Obnova ze zálohy: DATABASE_URL=... python storage.py zaloha.json
+    # Obnova ze zálohy: python storage.py zaloha.json. Databázi určí DATABASE_URL nebo .env.local.
     import sys
 
+    import prostredi
+
+    prostredi.load()
     backup = json.loads(Path(sys.argv[1]).read_text("utf-8"))
     if everything():
         raise SystemExit("Tady už nějaká data jsou. Zálohu nahraj do prázdné databáze.")

@@ -167,7 +167,8 @@ async function loadAccount() {
   byId("ucet").textContent = account.jmeno || L`Přihlásit`;
   document.body.classList.toggle("zavreno", account.server && !account.jmeno);
   byId("soukromi").hidden = !account.server;
-  if (account.server) { byId("ucet-kde").textContent = L`Účet drží tvoje akcie, rešerše a připojení ke Claudovi.`; byId("heslo-rada").textContent = L`Aspoň 8 znaků. Když ho zapomeneš, nové ti umožní nastavit správce.`; byId("klic-kde").textContent = L`Rešerše se platí z tvého účtu u Anthropicu, předplatné Claude se na ni nevztahuje. Klíč prochází přes server Naysay, ale nikam se neukládá. Server se při nečinnosti uspává, pak ho vložíš znovu.`; }
+  if (account.server || account.databaze) byId("ucet-kde").textContent = L`Účet drží tvoje akcie, rešerše a připojení ke Claudovi.`;
+  if (account.server) { byId("heslo-rada").textContent = L`Aspoň 8 znaků. Když ho zapomeneš, nové ti umožní nastavit správce.`; byId("klic-kde").textContent = L`Rešerše se platí z tvého účtu u Anthropicu, předplatné Claude se na ni nevztahuje. Klíč prochází přes server Naysay, ale nikam se neukládá. Server se při nečinnosti uspává, pak ho vložíš znovu.`; }
 }
 function modal(d, close, submit) {
   return new Promise(done => {

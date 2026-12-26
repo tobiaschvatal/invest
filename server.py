@@ -464,7 +464,7 @@ class KeyIn(BaseModel):
 
 def account_view(user: dict | None) -> dict:
     return {"jmeno": user["jmeno"] if user else None, "claude": bool(user and user["id"] in accounts.keys), "trading212": bool(user and user["id"] in accounts.t212),
-            "server": provoz.on(), "spravce": bool(user and user.get("spravce")), "kontakt": os.environ.get("NAYSAY_KONTAKT", "") if provoz.on() else ""}
+            "server": provoz.on(), "databaze": bool(os.environ.get("DATABASE_URL")), "spravce": bool(user and user.get("spravce")), "kontakt": os.environ.get("NAYSAY_KONTAKT", "") if provoz.on() else ""}
 
 
 def signed(user: dict) -> JSONResponse:
@@ -1072,6 +1072,9 @@ app.mount("/", StaticFiles(directory=WEB))
 if __name__ == "__main__":
     import uvicorn
 
+    import prostredi
+
+    prostredi.load()
     provoz.check()
     port = int(os.environ.get("PORT", 8000))
     if not provoz.on() and os.environ.get("AKCIE_NO_BROWSER") != "1":

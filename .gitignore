@@ -4,3 +4,7 @@ __pycache__/
 .pytest_cache/
 naysay.zip
 kompas.zip
+.env
+.env.*
+node_modules/
+.neon

@@ -151,3 +151,19 @@ def test_server_refuses_unsafe_start(missing):
     env.pop("RENDER_EXTERNAL_HOSTNAME", None)
     r = subprocess.run([sys.executable, "-c", "import provoz; provoz.check()"], env=env, capture_output=True, text=True, cwd=Path(__file__).parent.parent)
     assert r.returncode == 1 and missing in r.stderr
+
+
+def test_env_file_fills_only_what_is_missing(tmp_path, monkeypatch):
+    import prostredi
+    monkeypatch.setenv("NAYSAY_BEZ_ENV", "0")
+    monkeypatch.setenv("ZKOUSKA_A", "ze systému")
+    monkeypatch.delenv("ZKOUSKA_B", raising=False)
+    monkeypatch.delenv("ZKOUSKA_C", raising=False)
+    (tmp_path / ".env.local").write_text('# poznámka\nZKOUSKA_A=ze souboru\nZKOUSKA_B="postgresql://a:b@c/d?x=1&y=2#z"\nexport ZKOUSKA_C=hodnota # komentář\n', "utf-8")
+    prostredi.load(tmp_path)
+    assert [os.environ[f"ZKOUSKA_{x}"] for x in "ABC"] == ["ze systému", "postgresql://a:b@c/d?x=1&y=2#z", "hodnota"]
+    monkeypatch.delenv("ZKOUSKA_B")
+    monkeypatch.delenv("ZKOUSKA_C")
+    monkeypatch.setenv("NAYSAY_BEZ_ENV", "1")
+    prostredi.load(tmp_path)
+    assert "ZKOUSKA_B" not in os.environ

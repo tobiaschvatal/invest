@@ -69,4 +69,6 @@ Témata a firmy upravíš v `themes.py`. Účty, akcie, rešerše a uložené z�
 ## Omezení
 Vzorce jsou ze zveřejněných studií (stránka „Jak to počítám“), hranice a váhy známek jsou ale vlastní a jejich výnos nebyl ověřen. Závěry se ukládají jednou týdně, jen když aplikaci otevřeš. Vzorek pro ocenění obnovíš příkazem `python srovnani.py`. Zařazení firem k tématům je ruční. Úřední oznámení (změna vedení, auditora, opožděná zpráva) vidí jen u firem z americké burzy. Nejde o investiční poradenství.
 
+Kontrola před nasazením: `npm run build`. Spuštění: `npm start`.
+
 Testy: `pip install pytest httpx httpx2 && python -m pytest`. Proti skutečné databázi: `NAYSAY_TEST_DB=postgresql://…` (testy ji vymažou).

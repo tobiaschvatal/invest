@@ -7,6 +7,8 @@ Aplikace poběží u [Renderu](https://render.com/docs/free), účty a nákupy b
 2. Vytvoř projekt `naysay`, oblast **AWS Europe (Frankfurt)**.
 3. Klikni na **Connect** a zkopíruj adresu, která začíná `postgresql://`. Je to heslo k datům, nikomu ho neposílej, ani do chatu.
 
+Databázi `naysay` popisuje soubor `neon.ts`. Kdo má [Neon CLI](https://neon.com/docs/reference/neon-cli), propojí si s ní složku projektu příkazy `neon link` a `neon deploy`. Ty uloží adresu do `.env.local` a Naysay si ji při spuštění načte sám. **Pak ale i na vlastním počítači pracuješ s ostrými daty.** Soubor `.env.local` nepatří na GitHub a git ho vynechává.
+
 ## 2. Aplikace
 1. Na [render.com](https://render.com) si založ účet přes GitHub.
 2. Zvol **New**, pak **Blueprint** a vyber repozitář `invest`. Nastavení se načte z `render.yaml`.
@@ -33,6 +35,8 @@ Do prázdné databáze, z počítače se staženým Naysay:
 ```bash
 DATABASE_URL="postgresql://…" python storage.py naysay-zaloha.json
 ```
+
+Bez `DATABASE_URL` se použije adresa z `.env.local`, pokud tam je.
 
 ## Než to pustíš všem
 Verze pro pozvané je zkušební. Data z Yahoo Finance jsou neoficiální cestou a pro osobní použití, veřejná služba potřebuje licencovaný zdroj. Závěry u konkrétních akcií navíc můžou být investiční doporučení a ukládáš cizí osobní údaje, takže před veřejným spuštěním to má vidět právník.

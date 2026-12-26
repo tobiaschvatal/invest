@@ -95,9 +95,12 @@ def main(args: list[str]) -> None:
     elif args:
         raise SystemExit("Použití: python jazyk.py [novy KÓD NÁZEV], třeba python jazyk.py novy fr Français")
     else:
+        wrong = False
         for code in FILES:
             bad = [] if code == "cs" else problems(code)
+            wrong = wrong or bool(bad)
             print(f"{code}: {'v pořádku' if not bad else len(bad)}", *bad[:20], sep="\n  ")
+        raise SystemExit(1 if wrong else 0)
 
 
 if __name__ == "__main__":
