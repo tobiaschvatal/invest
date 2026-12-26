@@ -221,10 +221,10 @@ const goMine = () => { location.replace("#/moje"); };
 // Naysay na internetu je jen pro pozvané, bez přihlášení se ukáže tohle.
 function closed() {
   const invite = () => h("button", { class: "btn", type: "button", onclick: () => useInvite() }, L`Mám pozvánku`);
-  const ex = (nazev, z, body, proc) => ({ nazev, z, body, proc, meta: L`Příklad` });
+  const ex = (nazev, z, body, proc) => ({ nazev, z, body, proc });
   return [intro(h("p", { class: "stitek" }, h("i", {}), L`Zatím jen pro pozvané`), L`Naysay ti dá druhý názor na akcii a pohlídá, co už máš.`,
       h("div", { class: "row" }, invite(), h("button", { class: "btn line", type: "button", onclick: async () => { if (await askLogin()) route(); } }, L`Přihlásit`)), h("p", { class: "zkus" }, L`Zapomenuté heslo? Napiš tomu, kdo tě pozval, pošle ti odkaz na nové.`)),
-    h("div", { class: "wrap" }, stage([ex(L`Firma, o které všichni píšou`, NO, 31, L`Cena je vysoká a hodně skáče.`), ex(L`Dobrá firma, ale drahá`, WAIT, 55, L`Firma je zdravá, jen za ni teď zaplatíš moc.`), ex(L`Zdravá firma za rozumnou cenu`, GO, 74, L`Nejdřív si ale projdi, co mluví proti.`)])),
+    h("div", { class: "wrap" }, stage([ex(L`Firma, o které všichni píšou`, NO, 31, L`Cena je vysoká a hodně skáče.`), ex(L`Dobrá firma, ale drahá`, WAIT, 55, L`Firma je zdravá, jen za ni teď zaplatíš moc.`), ex(L`Zdravá firma za rozumnou cenu`, GO, 74, L`Nejdřív si ale projdi, co mluví proti.`)], L`Příklad`)),
     sheet(proof(),
       h("section", {}, head(L`Jak začít`), story([
         [L`Založ si účet`, L`Stačí jméno, heslo a pozvánka. E-mail nechci.`, "go", () => h("div", { class: "list" }, h("span", { class: "cap" }, L`Kód pozvánky`), h("b", { class: "kod" }, "•••• •••• ••••"), h("span", { class: "btn" }, L`Založit účet`))],
@@ -390,17 +390,20 @@ function intro(top, text, ...more) {
   const title = h("h1", {}); words.forEach((w, i) => { title.append(h("span", { class: "slovo", style: `--i:${i}` }, w), i === mid - 1 ? chart : "", i < words.length - 1 ? " " : ""); }); title.lastChild.after("\u00a0", me);
   return h("section", { class: "hero vitej" }, h("div", { class: "wrap" }, top, title, h("p", { class: "velke" }, text), more));
 }
+// Výraz postavičky podle závěru
+const mood = (body, lx, ly, more) => () => face(0, 0, 1, lx, ly, { body, eye: "#111311", ...more });
+const MOOD = { [GO]: mood("#cdf263", 5, -3), [WAIT]: mood("#b5c8ff", -6, 2), [NO]: mood("#ffb3ca", 0, 5, { lid: true, mouth: true }), [NONE]: mood("#e3e4df", 0, 0) };
 // Okno aplikace: vlevo otázky, vpravo odpověď. Samo se střídá, dokud na něj člověk nesáhne.
-function stage(items) {
+function stage(items, label) {
   const out = h("div", { class: "odp", "aria-live": "off" }), box = h("div", { class: "scena" }); let now = -1, timer;
-  const tabs = items.map((f, i) => h("button", { type: "button", onclick: () => { stop(); show(i); } }, h("strong", {}, f.nazev), h("span", {}, f.meta)));
+  const tabs = items.map((f, i) => h("button", { type: "button", onclick: () => { stop(); show(i); } }, s("svg", { viewBox: "0 0 100 100", "aria-hidden": "true" }, MOOD[f.z]()), h("strong", {}, f.nazev)));
   const show = i => {
     now = i; const f = items[i]; box.className = "scena " + CLS[f.z]; tabs.forEach((b, n) => b.setAttribute("aria-pressed", String(n === i)));
     put(out, h("p", { class: "ty" }, L`Mám to koupit?`), h("div", { class: "bub velka " + CLS[f.z] }, h("strong", { class: "v" }, N(f.z) + "."), h("p", { class: "velke" }, f.proc),
       f.body == null ? null : h("div", { class: "miera" }, h("i", {}, h("b", { style: `left:${f.body}%` })), h("div", {}, h("span", {}, L`ne`), h("strong", {}, L`${nf(f.body)} ze 100`), h("span", {}, L`ano`)))), f.ticker ? h("p", {}, h("a", { class: "btn", href: "#/firma/" + f.ticker }, L`Celý rozbor`)) : null);
   };
-  const stop = () => { clearInterval(timer); box.classList.add("stoji"); out.setAttribute("aria-live", "polite"); };
-  box.append(h("div", { class: "okno-app" }, h("div", { class: "otazky", role: "group", "aria-label": L`Firmy` }, tabs), out)); show(0);
+  const stop = () => { clearInterval(timer); out.setAttribute("aria-live", "polite"); };
+  box.append(h("div", { class: "okno-app" }, h("div", { class: "otazky", role: "group", "aria-label": L`Firmy` }, h("p", { class: "cap" }, label), tabs), out)); show(0);
   if (!calm) timer = setInterval(() => { if (!box.isConnected) return now && clearInterval(timer); if (!document.hidden && !box.matches(":hover,:focus-within")) show((now + 1) % items.length); }, 4200); else stop();
   return box;
 }
@@ -479,7 +482,7 @@ const pages = {
         put(list, k ? karton(firmHead(), yes.slice(0, 6).map(f => firmRow(f))) : null, h("p", { style: "margin-top:1.75rem" }, go("#/firmy", L`Všechny firmy`, true)));
         const known = ["TSLA", "PLTR", "NVDA", "INTC"].map(t => nope.find(f => f.ticker === t)).find(Boolean) || nope[0], when = low(SHORT[d.horizonty.indexOf(horizon)]);
         const mid = sorted(d.firmy, WAIT)[0];
-        put(talk, stage([known, mid, yes[0], yes[1]].filter(Boolean).map(f => ({ nazev: f.nazev, ticker: f.ticker, z: f.zavery[horizon].zaver, body: f.zavery[horizon].body, proc: f.zavery[horizon].proc, meta: SHORT[d.horizonty.indexOf(horizon)] }))));
+        put(talk, stage([known, mid, yes[0], yes[1]].filter(Boolean).map(f => ({ nazev: f.nazev, ticker: f.ticker, z: f.zavery[horizon].zaver, body: f.zavery[horizon].body, proc: f.zavery[horizon].proc })), SHORT[d.horizonty.indexOf(horizon)]));
         const other = nope.find(f => f !== known && ["TSLA", "PLTR", "NVDA", "INTC", "AVGO"].includes(f.ticker)) || known;
         if (known) live.no = { f: other, when, z: other.zavery[horizon] };
       };
