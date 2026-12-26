@@ -14,6 +14,7 @@
     window.NAYSAY = { LANG, LANGS, CUR, CURRENCIES, LOCALE: device.startsWith(LANG + "-") ? device : mine.jazyk.locale, about: mine.jazyk, words };
     const e = document.createElement("script"); e.src = "app.js"; document.body.append(e);
   } catch {
+    document.body.classList.remove("start");
     const p = document.createElement("p"); p.style.padding = "60px 24px";
     p.textContent = "Naysay isn't responding. Try again in a moment. / Naysay teď neodpovídá, zkus to za chvíli."; document.getElementById("app").append(p);
   }

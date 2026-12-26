@@ -681,7 +681,8 @@
     "Zprávy": "Noticias",
     "Přehled": "Resumen",
     "Rozložení": "Reparto",
-    "Najdi firmu, otevři „Než koupíš“ a zvol „Koupeno, hlídej mi to“.": "Busca una empresa, abre «Antes de comprar» y elige «Comprada, vigílala»."
+    "Najdi firmu, otevři „Než koupíš“ a zvol „Koupeno, hlídej mi to“.": "Busca una empresa, abre «Antes de comprar» y elige «Comprada, vigílala».",
+    "Předchozí": "Anterior"
   },
   "server": {
     "Heslo musí mít aspoň 8 znaků.": "La contraseña debe tener al menos 8 caracteres.",

@@ -680,7 +680,8 @@
     "Zprávy": "News",
     "Přehled": "Overview",
     "Rozložení": "Breakdown",
-    "Najdi firmu, otevři „Než koupíš“ a zvol „Koupeno, hlídej mi to“.": "Find a company, open “Before you buy” and choose “Bought it, watch it for me”."
+    "Najdi firmu, otevři „Než koupíš“ a zvol „Koupeno, hlídej mi to“.": "Find a company, open “Before you buy” and choose “Bought it, watch it for me”.",
+    "Předchozí": "Previous"
   },
   "server": {
     "Heslo musí mít aspoň 8 znaků.": "The password must have at least 8 characters.",

@@ -216,6 +216,9 @@ async function welcome() {
   } finally { removeEventListener("keydown", end); box.remove(); }
 }
 byId("ucet").onclick = async e => { if (account.jmeno) return; e.preventDefault(); if (await askLogin()) route(); };
+// Po zavření okna vrací prohlížeč ohnisko na tlačítko. Kdo kliká myší, rámeček nepotřebuje.
+let mouse = false; addEventListener("pointerdown", () => { mouse = true; }, true); addEventListener("keydown", e => { if (e.key === "Tab") mouse = false; }, true);
+document.addEventListener("close", () => { if (mouse) setTimeout(() => { if (!document.querySelector("dialog[open]")) document.activeElement?.blur(); }); }, true);
 const askKey = () => modal(byId("klic"), "klic-zavrit", () => post("klic", { klic: byId("klic-hodnota").value }));
 const goMine = () => { location.replace("#/moje"); };
 // Naysay na internetu je jen pro pozvané, bez přihlášení se ukáže tohle.
@@ -321,7 +324,7 @@ function dial(label) {
   for (let i = 0; i < RAYS; i++) for (let k = 0; k < 7; k++) { const [x, y] = spot(i, k); fan.append(s("circle", { cx: x, cy: y, r: big(k) })); }
   const dots = s("g", {}), needle = s("path", { class: "ruc", d: `M${C - 9} ${B}L${C} ${B - 128}L${C + 9} ${B}A9 9 0 0 1 ${C - 9} ${B}Z`, style: `transform-origin:${C}px ${B}px;transform:rotate(-90deg)` });
   const name = s("text", { x: C, y: B + 40, "text-anchor": "middle", class: "jm" }), sub = s("text", { x: C, y: B + 64, "text-anchor": "middle" });
-  for (const [v, t] of [[21, L`ne`], [51, L`počkat`], [80, L`ano`]]) { const [x, y] = at(v, 290); svg.append(s("text", { x, y, "text-anchor": v < 40 ? "end" : v > 60 ? "start" : "middle", class: "kde" }, t)); }
+  for (const [v, t] of [[21, L`ne`], [51, L`počkat`], [80, L`ano`]]) { const [x, y] = at(v, 290); svg.append(s("text", { x, y, "text-anchor": v < 40 ? "end" : v > 60 ? "start" : "middle", class: "kde" }, t[0].toUpperCase() + t.slice(1))); }
   svg.append(fan, dots, needle, name, sub); box.append(svg);
   const point = (v, a, b) => { needle.style.transform = `rotate(${(v ?? 0) * 1.8 - 90}deg)`; name.textContent = a; sub.textContent = b; };
   function draw(list, h0, own) {
@@ -443,18 +446,26 @@ function proof(live) {
       live?.score?.od ? h("p", {}, L`Zatím mám ${nf(live.score.zaveru)} uložených závěrů od ${den(live.score.od)}.`, " ", h("a", { href: "#/skore" }, L`Jak se mi daří`)) : null]],
   ];
   const open = i => {
-    const box = h("div", { class: "okno-in" }), d = h("dialog", { class: "okno", "aria-labelledby": "okno-nadpis" }, box), shut = () => d.close();
-    const draw = (n, focus) => {
-      const [c, t, , p, body] = cards[n], last = n === cards.length - 1, next = h("button", { class: "btn", type: "button", onclick: () => last ? shut() : draw(n + 1, true) }, last ? L`Zavřít` : L`Další`);
-      put(box, h("div", { class: "okno-obr " + c }, ART[n]()), h("div", { class: "okno-text" }, h("h2", { id: "okno-nadpis" }, t), h("p", { class: "mute" }, p), h("div", { class: "okno-telo" }, body()),
-        h("div", { class: "okno-dole" }, h("div", { class: "tecky" }, cards.map((k, j) => h("button", { type: "button", "aria-label": k[1], "aria-current": j === n ? "true" : null, onclick: () => draw(j, true) }))), next)),
-        closeX(shut));
-      if (focus) { box.scrollTop = 0; next.focus({ preventScroll: true }); }
+    const art = h("div", {}), title = h("h2", { id: "okno-nadpis" }), lead = h("p", { class: "mute" }), body = h("div", { class: "okno-telo" }), slide = h("div", { class: "okno-list", "aria-live": "polite" }, title, lead, body);
+    const dots = cards.map((k, j) => h("button", { type: "button", "aria-label": k[1], onclick: () => draw(j) })), arrow = (label, path, step, c) => h("button", { type: "button", class: "sipka " + c, "aria-label": label, onclick: () => move(step) }, s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, line(path, "currentColor", 2.4)));
+    const next = arrow(L`Další`, "M5 12H19M13 6L19 12L13 18", 1, "dal"), box = h("div", { class: "okno-in" }, art, h("div", { class: "okno-text" }, slide, h("div", { class: "okno-dole" }, h("div", { class: "tecky" }, dots), h("div", { class: "sipky" }, arrow(L`Předchozí`, "M19 12H5M11 6L5 12L11 18", -1, ""), next))));
+    const d = h("dialog", { class: "okno", "aria-labelledby": "okno-nadpis" }, box), shut = () => d.close(); box.append(closeX(shut));
+    let now = -1, from = null;
+    const move = step => draw((now + step + cards.length) % cards.length, step);
+    const draw = (n, step = n - now) => {
+      if (n === now) return;
+      const [c, t, , p, make] = cards[n], begin = now < 0; now = n;
+      art.className = "okno-obr " + c; put(art, ART[n]()); put(title, t); put(lead, p); put(body, make()); box.scrollTop = 0;
+      dots.forEach((b, j) => j === n ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current"));
+      if (!begin && !calm && slide.animate) for (const [e, far] of [[slide, 2.5], [art.firstChild, 5]]) e.animate([{ opacity: 0, transform: `translateX(${step > 0 ? far : -far}rem)` }, { opacity: 1, transform: "none" }], { duration: 420, easing: "cubic-bezier(.2,.8,.3,1)" });
     };
     draw(i); d.onclick = e => { if (e.target === d || e.target.closest("a")) shut(); };
-    d.onkeydown = e => { if (e.target.type !== "range" && /^Arrow(Left|Right)$/.test(e.key)) { const now = [...d.querySelectorAll(".tecky button")].findIndex(b => b.ariaCurrent === "true") + (e.key === "ArrowRight" ? 1 : -1); if (cards[now]) draw(now, true); } };
+    d.onkeydown = e => { if (e.target.type !== "range" && /^Arrow(Left|Right)$/.test(e.key)) move(e.key === "ArrowRight" ? 1 : -1); };
+    // na mobilu jde obrázky posouvat prstem
+    box.ontouchstart = e => { from = e.target.type === "range" || e.touches.length > 1 ? null : [e.touches[0].clientX, e.touches[0].clientY]; };
+    box.ontouchend = e => { if (!from) return; const x = e.changedTouches[0].clientX - from[0], y = e.changedTouches[0].clientY - from[1]; from = null; if (Math.abs(x) > 50 && Math.abs(x) > Math.abs(y) * 1.5) move(x < 0 ? 1 : -1); };
     addEventListener("hashchange", shut, { once: true }); d.onclose = () => { removeEventListener("hashchange", shut); d.remove(); };
-    document.body.append(d); d.showModal(); d.querySelector(".okno-dole .btn").focus({ preventScroll: true });
+    document.body.append(d); d.showModal(); next.focus({ preventScroll: true });
   };
   return h("section", {}, head(L`Tip dostaneš všude. Tady dostaneš i brzdu.`, L`Klepni na kartu a ukážu ti to na příkladu.`), h("div", { class: "karty" }, cards.map(([c, t, p], i) => h("button", { class: "karta " + c, type: "button", "aria-haspopup": "dialog", onclick: () => open(i) }, h("span", { class: "plocha" }, ART[i]()), h("strong", {}, t), h("span", { class: "pod" }, p), h("i", { "aria-hidden": "true" }, s("svg", { viewBox: "0 0 24 24" }, line("M12 5V19M5 12H19", "currentColor", 2.6)))))));
 }
@@ -500,7 +511,7 @@ const pages = {
   },
   async firmy() {
     const d = await api("firmy"); status(d.meta);
-    const box = h("div", {}), dl = dial(L`Hodnocení sledovaných firem`), draw = () => { put(box, firmGroups(d.firmy)); dl.draw(d.firmy, horizon); const k = sorted(d.firmy, GO).length; dl.point(80, `${k} z ${d.firmy.length}`, GO.toLowerCase()); }, pick = horizons(d.horizonty, draw); draw();
+    const box = h("div", {}), dl = dial(L`Hodnocení sledovaných firem`), draw = () => { put(box, firmGroups(d.firmy)); dl.draw(d.firmy, horizon); const k = sorted(d.firmy, GO).length; dl.point(80, `${k} z ${d.firmy.length}`, N(GO)); }, pick = horizons(d.horizonty, draw); draw();
     return [hero(h("div", { class: "dvoj" }, h("div", {}, h("h1", {}, L`Kdo dnes obstál`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.625rem" }, L`Firmy z deseti témat, která teď hýbou světem. Hledáš jinou? Napiš ji do hledání.`), finder(L`Najít firmu`), h("div", { style: "margin-top:1.625rem" }, pick)), dl.box)),
       sheet(banners(d.meta), box, h("p", { class: "mute small", style: "margin-top:2rem" }, L`Pořadí vychází z čísel, ne z doporučení. U každé firmy si projdi, co mluví proti.` + (d.chybi.length ? L` Ceny chybí pro: ` + d.chybi.join(", ") + "." : "")))];
   },
@@ -817,13 +828,13 @@ async function route() {
   const active = "#/" + ({ tema: "trendy", firma: "firmy", denik: "moje", import: "moje" }[name] || name);
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === active ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   document.getElementById("hledat").style.visibility = ["", "firmy"].includes(name) ? "hidden" : "";
-  const known = Object.hasOwn(pages, name), slow = setTimeout(() => me === turn && root.replaceChildren(hero(h("h1", { class: "nacita" }, L`Stahuju data…`), h("p", { class: "velke mute", style: "margin-top:1.25rem" }, L`Poprvé to může trvat i půl minuty.`))), 150);
+  const known = Object.hasOwn(pages, name), slow = setTimeout(() => me === turn && !root.replaceChildren(hero(h("h1", { class: "nacita" }, L`Stahuju data…`), h("p", { class: "velke mute", style: "margin-top:1.25rem" }, L`Poprvé to může trvat i půl minuty.`))) && document.body.classList.remove("start"), 900);
   let view;
   try { view = account.server && !account.jmeno && !["pozvanka", "obnova", "soukromi"].includes(name) ? closed() : known ? await pages[name](...args) : [hero(h("h1", {}, L`Tahle stránka neexistuje`), h("p", { style: "margin-top:1.625rem" }, go("#/", L`Na začátek`)))]; }
   catch (e) { if (e.status === 401 && account.server) { await loadAccount(); if (!account.jmeno) { clearTimeout(slow); if (me === turn) route(); return; } } view = [hero(h("h1", {}, L`Tohle se nepovedlo`), h("p", { class: "velke mute", style: "margin:1.25rem 0 1.75rem" }, e.message), h("div", { class: "row" }, h("button", { class: "btn", onclick: route }, L`Zkusit znovu`), go("#/", L`Na začátek`, true)))]; }
   clearTimeout(slow); if (me !== turn) return;
   if (name !== "firma") delete document.body.dataset.zaver;
-  root.replaceChildren(...view.flat(3).filter(Boolean)); scrollTo({ top: 0, behavior: "instant" }); reveal();
+  root.replaceChildren(...view.flat(3).filter(Boolean)); document.body.classList.remove("start"); scrollTo({ top: 0, behavior: "instant" }); reveal();
   if (!calm && root.animate) root.animate([{ opacity: 0, transform: "translateY(12px)" }, { opacity: 1, transform: "none" }], { duration: 320, easing: "cubic-bezier(.2,.8,.3,1)" });
   const h1 = root.querySelector("h1"); document.title = name ? h1.textContent + " | Naysay" : L`Naysay: druhý názor, než koupíš akcii`;
   if (!first) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); } first = false;
