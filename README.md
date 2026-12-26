@@ -24,6 +24,9 @@ Na internet ho dostaneš podle návodu [NASAZENI.md](NASAZENI.md).
 
 Bez internetu si ji prohlédneš se simulovanými daty: nastav proměnnou `AKCIE_DEMO=1`.
 
+## Značka
+Logo, znak a ikona jsou ve složce [znacka](znacka). Jak s nimi zacházet, jaké barvy co znamenají a jak Naysay mluví, popisuje `znacka/manual.html` (otevři v prohlížeči).
+
 ## Jazyky a měny
 Česky, anglicky, německy a španělsky. Jazyk i měna se napoprvé zvolí podle prohlížeče a změnit je jde v patičce. Měny: CZK, EUR, USD, GBP, PLN, CHF, CAD a AUD. Starší nákupy se při změně měny přepočítají kurzem dne nákupu.
 
